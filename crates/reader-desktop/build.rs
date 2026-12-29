@@ -18,6 +18,7 @@ fn main() {
             format!("APP_VERSION_NUMBERS={version_numbers}"),
         ];
         println!("cargo:rerun-if-changed={resources}/{name}.ico");
+        println!("cargo:rerun-if-changed={resources}/pan.cur");
         println!("cargo:rerun-if-changed={resources}/{name}.rc");
         embed_resource::compile(
             format!("{resources}/{name}.rc"),

@@ -102,9 +102,12 @@ def smoke():
             "move 310 371", "wait 100",
             "scroll 310 371 0 -18", "wait 100",  # same pointer, paper moved
             "key home", "wait 120",
-            "down 840 371",  # right margin
+            "down 840 371", "wait 100",  # right margin
             "move 310 251", "wait 120",  # pan 120 px, now over the A
             "up 310 251", "wait 100",
+            "down 310 251 middle", "wait 100",  # pan from selectable text
+            "move 840 251", "wait 100",
+            "up 840 251 middle", "wait 100",
             "click 364 239 count=2", "wait 150",  # above the e in page
             "drag 302 251 to 820 251 duration=200",  # just left of A into the margin
             "wait 200",
@@ -115,11 +118,20 @@ def smoke():
     assert "paper_cursor=Arrow at=310,389 scroll_y=0" in trace
     assert "paper_cursor=IBeam at=323,371 scroll_y=0" in trace
     assert "paper_cursor=Arrow at=310,371 scroll_y=18" in trace
-    pan, released, selection = trace.partition("paper_cursor=IBeam at=310,251 scroll_y=120")
-    assert released and "paper_cursor=Arrow at=310,251 scroll_y=120" in pan
-    assert "selected=" not in pan
+    pan, released, rest = trace.partition("paper_cursor=IBeam at=310,251 scroll_y=120")
+    assert "paper_cursor=ClosedHand at=840,371 scroll_y=0" in pan
+    assert released and "paper_cursor=ClosedHand at=310,251 scroll_y=120" in pan
+    middle, released, selection = rest.partition("paper_cursor=Arrow at=840,251 scroll_y=120")
+    assert "paper_cursor=ClosedHand at=310,251 scroll_y=120" in middle
+    assert released and "paper_cursor=ClosedHand at=840,251 scroll_y=120" in middle
+    assert "selected=" not in pan + middle
     assert "selected=4 rects=1" in selection and "selected=40 rects=1" in selection
+    assert "ClosedHand" not in selection
     assert "paper_cursor=Arrow at=820,251 scroll_y=120" in selection
+    if sys.platform == "win32":
+        assert re.findall(r"native_cursor=(\w+)", trace) == [
+            "ClosedHand", "IBeam", "ClosedHand", "Arrow"
+        ]
 
     trace = run(
         "interaction",

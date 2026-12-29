@@ -1,5 +1,42 @@
 use super::*;
 
+// GPUI 0.3 maps ClosedHand to the arrow on Windows. While the mouse is
+// captured, Windows also skips WM_SETCURSOR, so update the cursor directly.
+#[cfg(windows)]
+pub(super) fn sync_pan_cursor(style: CursorStyle) {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            GetCursor, HCURSOR, IDC_ARROW, IDC_IBEAM, LoadCursorW, SetCursor,
+        },
+    };
+
+    // LoadCursorW returns a shared handle owned by the application module.
+    thread_local! {
+        static HAND: HCURSOR = unsafe {
+            LoadCursorW(GetModuleHandleW(null()), windows_sys::w!("PAN_HAND"))
+        };
+    }
+    HAND.with(|&hand| unsafe {
+        let current = GetCursor();
+        let next = match style {
+            CursorStyle::ClosedHand => hand,
+            // Only restore a cursor we set. Other controls own their hover styles.
+            _ if hand.is_null() || current != hand => return,
+            CursorStyle::IBeam => LoadCursorW(null_mut(), IDC_IBEAM),
+            _ => LoadCursorW(null_mut(), IDC_ARROW),
+        };
+        if !next.is_null() && current != next {
+            SetCursor(next);
+            #[cfg(feature = "ui-test")]
+            if std::env::var_os("LEXORA_TEST_CURSOR").is_some() && GetCursor() == next {
+                eprintln!("native_cursor={style:?}");
+            }
+        }
+    });
+}
+
 impl Reader {
     /// Returns a page image only when it has enough pixels for the current
     /// viewport. During a zoom gesture the cache still contains the previous
@@ -184,10 +221,13 @@ impl Reader {
         layer
     }
 
-    pub(super) fn canvas(&self, v: &Layout, w: &Window, cx: &Context<Self>) -> Div {
-        // Re-evaluate on layout changes too: scrolling can move text under a
-        // stationary pointer. On hover, redraw only when the cursor changes.
-        let cursor = self.paper_cursor(w.mouse_position());
+    pub(super) fn canvas(
+        &self,
+        v: &Layout,
+        cursor: CursorStyle,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         #[cfg(feature = "ui-test")]
         if std::env::var_os("LEXORA_TEST_CURSOR").is_some() {
             let pos = w.mouse_position();

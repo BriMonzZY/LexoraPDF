@@ -335,6 +335,7 @@ impl Reader {
     pub(super) fn paper_cursor(&self, point: Point<Pixels>) -> CursorStyle {
         match self.gesture {
             Some(Gesture::Selecting { .. }) => return CursorStyle::IBeam,
+            Some(Gesture::Pan(_)) => return CursorStyle::ClosedHand,
             Some(_) => return CursorStyle::Arrow,
             None => {}
         }

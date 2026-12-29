@@ -539,8 +539,13 @@ impl Render for Reader {
                     .text_color(rgb(MUTED))
                     .when_some(self.document_name(), |d, name| d.child(name)),
             );
+        // Scrolling can move text under a stationary pointer. Also restore
+        // the cursor if the document closes during a pan.
+        let cursor = self.paper_cursor(w.mouse_position());
+        #[cfg(windows)]
+        super::canvas::sync_pan_cursor(cursor);
         let body = if let Some(v) = &self.view {
-            self.canvas(v, w, cx)
+            self.canvas(v, cursor, w, cx)
         } else {
             self.empty(cx)
         };

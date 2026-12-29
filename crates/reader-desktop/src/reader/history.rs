@@ -115,7 +115,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn history_row(&self, entry: &Entry, cx: &Context<Self>) -> Div {
+    fn history_row(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
         let id = entry.id;
         let progress = if self.progress.as_ref().is_some_and(|p| p.id == id) {
             self.view.as_ref().map(|v| (v.current(), v.count()))
@@ -129,7 +129,6 @@ impl Reader {
             .to_string_lossy()
             .into_owned();
         let folder = path.parent().unwrap_or(&path).display().to_string();
-        let full_path = path.display().to_string();
         let enabled = !self.history.busy;
         let file = row()
             .id(("recent-file", id as u64))
@@ -177,7 +176,6 @@ impl Reader {
                     })
                     .child(entry.opened_at.clone()),
             )
-            .tooltip(move |w, cx| Tooltip::new(full_path.clone()).build(w, cx))
             .when(enabled && !self.unavailable, |d| {
                 d.cursor_pointer()
                     .on_click(cx.listener(move |s, _, w, cx| s.reopen(path.clone(), w, cx)))
@@ -199,6 +197,7 @@ impl Reader {
                     }))
             });
         row()
+            .id(("history-row", id as u64))
             .w_full()
             .h(p(66.))
             .px(p(21.))
