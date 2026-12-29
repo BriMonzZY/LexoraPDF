@@ -1,5 +1,16 @@
 use super::*;
 
+fn copy_text(text: &str, cx: &App) {
+    let item = ClipboardItem::new_string(text.to_owned());
+    #[cfg(feature = "ui-test")]
+    if std::env::var_os("LEXORA_TEST_CLIPBOARD").is_some() {
+        // Never overwrite the user's clipboard in automated window tests.
+        eprintln!("clipboard_chars={}", item.text().unwrap().chars().count());
+        return;
+    }
+    cx.write_to_clipboard(item);
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Open,
@@ -12,6 +23,9 @@ pub(super) enum Action {
     Close,
     Sidebar,
     Copy,
+    RetryTranslation,
+    CopyTranslation,
+    DismissTranslation,
     Previous,
     Next,
     Zoom(f64),
@@ -25,9 +39,24 @@ impl Reader {
         self.gesture = None;
         self.selection = Selection::default();
         self.copied = false;
-        self.drag = None;
+        self.selection_request = None;
+        self.dismiss_translation();
         self.copy_when_ready = false;
         self.revision += 1;
+    }
+
+    fn request_selection(&mut self, request: SelectionRequest) {
+        if self.selection_request != Some(request) {
+            self.selection_request = Some(request);
+            self.revision += 1;
+            self.copy_when_ready = false;
+            self.copied = false;
+            self.dismiss_translation();
+            #[cfg(feature = "ui-test")]
+            {
+                self.selection_started = Instant::now();
+            }
+        }
     }
 
     fn choose(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -74,12 +103,23 @@ impl Reader {
             Sidebar => self.sidebar = !self.sidebar,
             Copy => {
                 // Ctrl+C can arrive before PDFium returns the final mouse-up range.
-                self.copy_when_ready = self.drag.is_some() && self.resolved != self.revision;
+                self.copy_when_ready =
+                    self.selection_request.is_some() && self.resolved != self.revision;
                 if !self.copy_when_ready && !self.selection.text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.selection.text.clone()));
+                    copy_text(&self.selection.text, cx);
                     self.copied = true;
+                    self.translation_copied = false;
                 }
             }
+            RetryTranslation => self.translate_selection(),
+            CopyTranslation => {
+                if let TranslationState::Ready(text) = self.translation.state() {
+                    copy_text(text, cx);
+                    self.copied = false;
+                    self.translation_copied = true;
+                }
+            }
+            DismissTranslation => self.dismiss_translation(),
             _ => {
                 if let Some(v) = &mut self.view {
                     let (x, y) = (v.width * 0.5, v.height * 0.5);
@@ -130,6 +170,9 @@ impl Reader {
                 backwards: k.modifiers.shift,
             },
             "f3" => Find,
+            "escape" if !matches!(self.translation.state(), TranslationState::Closed) => {
+                DismissTranslation
+            }
             "escape" if self.find.visible => CloseFind,
             "w" if k.modifiers.control => Close,
             "o" if k.modifiers.control => Open,
@@ -269,7 +312,15 @@ impl Reader {
         } else {
             let hit = v.hit(x, y, self.dpi, false);
             self.reset_selection();
-            self.gesture = hit.map(Gesture::Selecting);
+            if let Some(anchor) = hit {
+                if event.click_count == 2 {
+                    self.request_selection(SelectionRequest::Word(anchor));
+                }
+                self.gesture = Some(Gesture::Selecting {
+                    anchor,
+                    origin: event.position,
+                });
+            }
         }
         cx.notify();
     }
@@ -278,18 +329,18 @@ impl Reader {
         let (x, y) = (num(point.x) - self.left(), num(point.y) - self.top());
         let Some(v) = &mut self.view else { return };
         match self.gesture {
-            Some(Gesture::Selecting(anchor)) => {
+            Some(Gesture::Selecting { anchor, origin }) => {
+                // A small hand tremor while clicking should not select a glyph.
+                if !matches!(self.selection_request, Some(SelectionRequest::Drag { .. }))
+                    && num(point.x - origin.x).hypot(num(point.y - origin.y)) < 3.
+                {
+                    return;
+                }
                 if y < 0. || y > v.height {
                     v.scroll_to(v.x, v.y + (y - y.clamp(0., v.height)).clamp(-48., 48.));
                 }
                 if let Some(head) = v.hit(x, y, self.dpi, true) {
-                    let d = Drag { anchor, head };
-                    if self.drag != Some(d) && (anchor != head || self.drag.is_some()) {
-                        self.drag = Some(d);
-                        self.revision += 1;
-                        self.copy_when_ready = false;
-                        self.copied = false;
-                    }
+                    self.request_selection(SelectionRequest::Drag { anchor, head });
                 }
             }
             Some(Gesture::Pan(old)) => {
@@ -329,7 +380,19 @@ impl Reader {
     pub(super) fn up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.gesture.is_some() {
             self.move_to(event.position);
-            self.gesture = None;
+            if matches!(self.gesture.take(), Some(Gesture::Selecting { .. }))
+                && event.button == MouseButton::Left
+                && self.auto_translate
+                && self.selection_request.is_some()
+            {
+                // PDFium may finish the last range before or after mouse-up.
+                // Arm only the released range, never a drag preview.
+                if self.resolved == self.revision {
+                    self.translate_selection();
+                } else {
+                    self.translate_when_ready = true;
+                }
+            }
             cx.notify();
         }
     }

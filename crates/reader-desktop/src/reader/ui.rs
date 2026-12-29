@@ -1,6 +1,6 @@
 use super::*;
 use controls::Action;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Side, switch::Switch, tooltip::Tooltip};
 
 const MARK: &[u8] = include_bytes!("../../../../resources/LexoraPDF.svg");
 const WELCOME: &[u8] = include_bytes!("../../../../resources/welcome.svg");
@@ -12,7 +12,7 @@ fn art(bytes: &[u8]) -> Img {
     )))
 }
 
-fn button(
+pub(super) fn button(
     id: &'static str,
     title: &'static str,
     glyph: &'static str,
@@ -20,7 +20,8 @@ fn button(
     enabled: bool,
     cx: &Context<Reader>,
 ) -> Stateful<Div> {
-    let accent = matches!(action, Action::Submit) || id == "open-primary";
+    let accent =
+        matches!(action, Action::Submit | Action::RetryTranslation) || id == "open-primary";
     let tip = match action {
         Action::Open => "打开 PDF  ·  Ctrl + O",
         Action::History => "历史记录  ·  Ctrl + H",
@@ -38,6 +39,9 @@ fn button(
         Action::Close => "关闭文档  ·  Ctrl + W",
         Action::Sidebar => "显示或隐藏目录",
         Action::Copy => "复制所选文字  ·  Ctrl + C",
+        Action::RetryTranslation => "重试翻译",
+        Action::CopyTranslation => "复制译文",
+        Action::DismissTranslation => "关闭译文  ·  Esc",
         Action::Previous => "上一页  ·  Page Up",
         Action::Next => "下一页  ·  Page Down",
         Action::Zoom(f) if f > 1. => "放大  ·  Ctrl + 加号",
@@ -89,7 +93,7 @@ fn divider() -> Div {
 
 impl Reader {
     fn toolbar(&self, cx: &Context<Self>, width: f64) -> Div {
-        let wide = width >= 975.;
+        let wide = width >= 1020.;
         let compact = width < 760. && self.view.is_some();
         let gap = if compact { 2. } else { 6. };
         let tool = |id, title, glyph, action, enabled, cx: &Context<Self>| {
@@ -126,7 +130,8 @@ impl Reader {
             d.bg(rgb(0xe0efff))
                 .border_color(rgb(0xb6d5f9))
                 .text_color(rgb(BLUE))
-        });
+        })
+        .test_support();
         let Some(v) = &self.view else {
             return bar
                 .child(row().gap(p(6.)).child(open).child(history))
@@ -155,14 +160,6 @@ impl Reader {
                 )
                 .when(self.sidebar, active),
             )
-            .child(tool(
-                "copy",
-                if wide { "复制" } else { "" },
-                "copy",
-                Action::Copy,
-                !self.selection.text.is_empty(),
-                cx,
-            ))
             .child(history)
             .child(
                 tool(
@@ -173,7 +170,19 @@ impl Reader {
                     true,
                     cx,
                 )
-                .when(self.find.visible, active),
+                .when(self.find.visible, active)
+                .test_support(),
+            )
+            .child(divider())
+            .child(
+                Switch::new("auto-translate")
+                    .label("划词翻译")
+                    .label_side(Side::Left)
+                    .color(rgb(BLUE))
+                    .checked(self.auto_translate)
+                    .when(compact, |switch| switch.small())
+                    .tooltip("拖选或双击文字后自动显示模拟译文")
+                    .on_change(cx.listener(Self::set_auto_translate)),
             );
         let nav = row()
             .gap(p(gap))
@@ -196,14 +205,17 @@ impl Reader {
                     .mr(p(3.))
                     .child(format!("/  {}", v.count())),
             )
-            .child(tool(
-                "next",
-                "",
-                "chevron-right",
-                Action::Next,
-                page + 1 < v.count(),
-                cx,
-            ));
+            .child(
+                tool(
+                    "next",
+                    "",
+                    "chevron-right",
+                    Action::Next,
+                    page + 1 < v.count(),
+                    cx,
+                )
+                .test_support(),
+            );
         let scale = row()
             .gap(p(gap.min(4.)))
             .child(tool(
@@ -507,7 +519,7 @@ impl Render for Reader {
                     .when_some(self.document_name(), |d, name| d.child(name)),
             );
         let body = if let Some(v) = &self.view {
-            self.canvas(v, cx)
+            self.canvas(v, w, cx)
         } else {
             self.empty(cx)
         };

@@ -9,6 +9,7 @@ dependencies = [
  "embed-resource",
  "gpui-kit",
  "image",
+ "reader-ai",
  "reader-app",
  "reader-core",
  "reader-pdf",
@@ -6003,6 +6004,15 @@ dependencies = [
  "once_cell",
  "smallvec",
  "yoke",
+]
+
+[[package]]
+name = "reader-ai"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "reader-app",
+ "tokio",
 ]
 
 [[package]]

@@ -1,4 +1,8 @@
 use super::*;
+use reader_core::{
+    Hit,
+    SelectionRequest::{Drag, Word},
+};
 
 fn hit(page: usize, x: f64, y: f64, scale: f64) -> Hit {
     let (w, h) = [(612., 792.), (540., 620.), (680., 420.)][page];
@@ -96,6 +100,8 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         })?;
         assert!(margin.text.ends_with("decisions."), "{margin:?}");
         assert_eq!(forward.text, backward.text);
+        assert!(!forward.reversed && backward.reversed);
+        assert_eq!(engine.select(Word(hit(0, 80., 203., scale)))?.text, "page");
         assert!(
             forward
                 .text
@@ -114,6 +120,11 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
             "{chinese:?}"
         );
         assert!(chinese.text.contains("第二行") && !chinese.text.contains("右栏"));
+        let line = &chinese.spans[0];
+        assert_eq!(line.page, 1);
+        assert_eq!(&chinese.text[line.bytes.clone()], "沿着左栏阅读第一行。");
+        assert_eq!(line.characters.len(), 10);
+        assert_eq!(engine.select(Word(hit(1, 50., 178., scale)))?.text, "沿");
         let rotated = engine.select(Drag {
             anchor: hit(2, 46., 195., scale),
             head: hit(2, 112., 195., scale),
@@ -125,6 +136,13 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
             head: b,
         })?;
         assert!(across.boxes.iter().any(|r| r.page == 0) && across.text.contains("双栏阅读"));
+        let down = engine.select(Drag {
+            anchor: b,
+            head: hit(1, 50., 178., scale),
+        })?;
+        assert_eq!(across.text, down.text);
+        assert!(across.reversed && !down.reversed);
+        assert_eq!(across.spans.last().unwrap().page, 1);
         assert!(
             engine
                 .select(Drag {
@@ -134,6 +152,89 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
                 .text
                 .is_empty()
         );
+    }
+    let blank = Hit {
+        spec: empty.spec,
+        u: 0.5,
+        v: 0.5,
+    };
+    assert!(
+        engine
+            .select(Drag {
+                anchor: blank,
+                head: hit(2, 46., 195., 1.)
+            })?
+            .text
+            .is_empty()
+    );
+    engine.close();
+    engine
+        .open(&root.join("tests/fixtures/columns.pdf"), None)
+        .unwrap();
+    for dpi in [1., 1.5] {
+        for zoom in [0.7, 1., 1.8] {
+            let pick = |x: f64, y: f64| Hit {
+                spec: RenderSpec::fit(
+                    0,
+                    540. * dpi * zoom,
+                    400. * dpi * zoom,
+                    reader_core::MAX_PAGE_BYTES,
+                    false,
+                )
+                .0,
+                u: x / 540.,
+                v: y / 400.,
+            };
+            let a = pick(48., 173.);
+            let b = pick(213., 205.);
+            let left = engine.select(Drag { anchor: a, head: b })?;
+            assert!(
+                left.text
+                    .starts_with("Left column only.\r\nKeep these lines togethe"),
+                "{left:?}"
+            );
+            assert_eq!(left.boxes.len(), 2);
+            assert!(left.boxes.iter().all(|r| r.right < 0.5));
+            assert_eq!(engine.select(Drag { anchor: b, head: a })?.text, left.text);
+            let right = engine.select(Drag {
+                anchor: pick(290., 173.),
+                head: pick(436., 204.),
+            })?;
+            assert!(
+                right
+                    .text
+                    .starts_with("Right column only.\r\nSeparate reading"),
+                "{right:?}"
+            );
+            assert!(right.boxes.iter().all(|r| r.left > 0.5));
+            for (x, end, expected) in [
+                (
+                    47.25,
+                    218.25,
+                    "Left column only.\r\nKeep these lines together.",
+                ),
+                (
+                    289.5,
+                    445.5,
+                    "Right column only.\r\nSeparate reading order.",
+                ),
+            ] {
+                let selected = engine.select(Drag {
+                    anchor: pick(x, 173.25),
+                    head: pick(end, 207.),
+                })?;
+                assert_eq!(selected.text, expected, "scale {} end {end}", dpi * zoom);
+            }
+            let both = engine.select(Drag {
+                anchor: a,
+                head: pick(400., 173.),
+            })?;
+            assert!(
+                both.text
+                    .contains("Read from top to bottom.\r\nRight column"),
+                "{both:?}"
+            );
+        }
     }
     engine.close();
     engine

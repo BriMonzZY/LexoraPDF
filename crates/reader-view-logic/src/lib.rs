@@ -8,6 +8,7 @@ use reader_core::{
 use std::{ops::Range, sync::Arc};
 
 mod scrollbar;
+mod selection;
 pub use scrollbar::Scrollbar;
 mod outline;
 pub use outline::Outline;

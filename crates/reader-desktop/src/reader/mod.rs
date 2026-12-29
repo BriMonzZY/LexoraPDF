@@ -5,6 +5,7 @@ mod directory;
 mod find;
 mod history;
 mod progress;
+mod translation;
 mod ui;
 
 use crate::APP_NAME;
@@ -19,8 +20,9 @@ use gpui_kit::{
     *,
 };
 use reader_app::history::{Command as HistoryCommand, History};
+use reader_app::translation::{SelectionTranslation, State as TranslationState};
 use reader_app::{Commands, Event, Intent, OpenError, OpenFile, Updates};
-use reader_core::{Drag, Hit, RenderSpec, Selection};
+use reader_core::{Hit, RenderSpec, Selection, SelectionRequest};
 use reader_view_logic::{Layout, Outline, Scrollbar, Zoom};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -79,7 +81,7 @@ impl ScrollTarget {
 
 #[derive(Clone, Copy)]
 enum Gesture {
-    Selecting(Hit),
+    Selecting { anchor: Hit, origin: Point<Pixels> },
     Pan(Point<Pixels>),
     Bar { target: ScrollTarget, offset: f64 },
 }
@@ -108,12 +110,18 @@ pub struct Reader {
     problem: Option<String>,
     unavailable: bool,
     gesture: Option<Gesture>,
-    drag: Option<Drag>,
+    selection_request: Option<SelectionRequest>,
     revision: u64,
     resolved: u64,
     copy_when_ready: bool,
     selection: Selection,
     copied: bool,
+    auto_translate: bool,
+    translate_when_ready: bool,
+    translation: SelectionTranslation,
+    translation_copied: bool,
+    #[cfg(feature = "ui-test")]
+    selection_started: Instant,
     started: Instant,
     first_frame: bool,
     settle: Option<Task<()>>,
@@ -129,6 +137,17 @@ impl Reader {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Restore the test scale after native resize events, between frames.
+        // This does not change the user's Windows display settings.
+        #[cfg(feature = "ui-test")]
+        if let Ok(value) = std::env::var("LEXORA_TEST_SCALE")
+            && let Ok(scale) = value.parse::<f32>()
+            && (1.0..=3.0).contains(&scale)
+        {
+            window.set_scale_factor(scale);
+            cx.observe_window_bounds(window, move |_, w, _| w.set_scale_factor(scale))
+                .detach();
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let page_input = cx.new(|cx| {
@@ -203,12 +222,18 @@ impl Reader {
             problem: None,
             unavailable: false,
             gesture: None,
-            drag: None,
+            selection_request: None,
             revision: 0,
             resolved: 0,
             copy_when_ready: false,
             selection: Selection::default(),
             copied: false,
+            auto_translate: false,
+            translate_when_ready: false,
+            translation: SelectionTranslation::default(),
+            translation_copied: false,
+            #[cfg(feature = "ui-test")]
+            selection_started: Instant::now(),
             started: Instant::now(),
             first_frame: false,
             settle: None,
@@ -246,6 +271,7 @@ impl Reader {
         self.failed.clear();
         self.locked = false;
         self.reset_selection();
+        self.translation = SelectionTranslation::default();
         self.problem = None;
         self.file = path;
         self.current = usize::MAX;
@@ -265,7 +291,7 @@ impl Reader {
             .file
             .clone()
             .map(|path| Arc::new(OpenFile { path, password }));
-        self.commands.send_replace(Intent {
+        self.commands.viewport.send_replace(Intent {
             session: self.session,
             open,
             ..Intent::default()
@@ -286,11 +312,12 @@ impl Reader {
             Event::Opened(result) => {
                 let tried_password = self
                     .commands
+                    .viewport
                     .borrow()
                     .open
                     .as_ref()
                     .is_some_and(|f| f.password.is_some());
-                self.commands.send_modify(|req| req.open = None);
+                self.commands.viewport.send_modify(|req| req.open = None);
                 match result {
                     Ok(doc) => self.begin_reading(doc, w, cx),
                     Err(OpenError::Password) => {
@@ -368,23 +395,35 @@ impl Reader {
                 }
                 return;
             }
+            Event::SelectionTranslated(key, result) => {
+                let accepted =
+                    key.revision == self.revision && self.translation.finish(key, result.ok());
+                #[cfg(feature = "ui-test")]
+                eprintln!("translation_reply={} accepted={accepted}", key.request);
+                if !accepted {
+                    return;
+                }
+            }
             Event::Selected(rev, result) if self.revision == rev => match result {
                 Ok(selection) => {
                     #[cfg(feature = "ui-test")]
                     eprintln!(
-                        "selected={} rects={}",
+                        "selected={} rects={} selection_ms={}",
                         selection.text.chars().count(),
-                        selection.boxes.len()
+                        selection.boxes.len(),
+                        self.selection_started.elapsed().as_millis()
                     );
                     self.selection = selection;
                     self.resolved = rev;
+                    if std::mem::take(&mut self.translate_when_ready) {
+                        self.translate_selection();
+                    }
                     if self.copy_when_ready {
                         self.command(controls::Action::Copy, w, cx);
                     }
                 }
                 Err(err) => {
-                    self.selection = Selection::default();
-                    self.copy_when_ready = false;
+                    self.reset_selection();
                     self.problem = Some(err.to_string());
                 }
             },
@@ -497,13 +536,13 @@ impl Reader {
             })
             .filter(|k| !self.cache.contains(*k) && !self.failed.contains(k))
             .collect();
-        let drag = self.drag.map(|d| (self.revision, d));
+        let selection = self.selection_request.map(|d| (self.revision, d));
         let bookmarks = self.sidebar && self.directory.needs_bookmarks();
         let locate = v.pending_location();
         let search = self.find.query.clone();
-        self.commands.send_if_modified(|req| {
+        self.commands.viewport.send_if_modified(|req| {
             if req.missing == missing
-                && req.drag == drag
+                && req.selection == selection
                 && req.bookmarks == bookmarks
                 && req.locate == locate
                 && req.search == search
@@ -514,7 +553,7 @@ impl Reader {
             req.locate = locate;
             req.search = search;
             req.missing = missing;
-            req.drag = drag;
+            req.selection = selection;
             true
         });
         self.watch_progress(w, cx);

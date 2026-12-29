@@ -173,7 +173,7 @@ impl Reader {
         layer
     }
 
-    pub(super) fn canvas(&self, v: &Layout, cx: &Context<Self>) -> Div {
+    pub(super) fn canvas(&self, v: &Layout, w: &Window, cx: &Context<Self>) -> Div {
         let paper = div()
             .relative()
             .overflow_hidden()
@@ -182,7 +182,8 @@ impl Reader {
             .bg(rgb(0xe2e9f0))
             .children(v.visible().map(|i| self.page(v, i)))
             .children(self.scrollbar(v, ScrollTarget::Horizontal))
-            .children(self.scrollbar(v, ScrollTarget::Vertical));
+            .children(self.scrollbar(v, ScrollTarget::Vertical))
+            .children(self.translation_overlay(v, w, cx));
         row()
             .relative()
             .w_full()

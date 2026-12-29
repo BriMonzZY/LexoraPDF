@@ -12,12 +12,13 @@ publish = false
 reader-core = { path = "crates/reader-core" }
 reader-view-logic = { path = "crates/reader-view-logic" }
 reader-app = { path = "crates/reader-app" }
+reader-ai = { path = "crates/reader-ai" }
 reader-pdf = { path = "crates/reader-pdf" }
 reader-store = { path = "crates/reader-store" }
 rusqlite = { version = "0.38", features = ["bundled"] }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 image = { version = "0.25", default-features = false }
-tokio = { version = "1", features = ["rt", "sync", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
 pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_7881", "thread_safe"] }
 anyhow = "1"
 

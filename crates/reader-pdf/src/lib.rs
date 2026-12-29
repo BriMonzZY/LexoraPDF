@@ -1,13 +1,14 @@
 //! The entire lifetime of the PDFium library, document and borrowed page
 //! handles is nested within run(). Only owned data leave it.
 mod bookmarks;
+mod selection;
 
 use anyhow::{Context, Result, ensure};
 use pdfium_render::prelude::*;
 use reader_app::{Document, DocumentEngine, OpenError, SearchQuery, Worker};
 use reader_core::{
-    Bookmark, Destination, Drag, Highlight, Hit, PageBitmap, PageOffset, PageSize, RenderSpec,
-    Rotation, SearchMatch, Selection,
+    Bookmark, Destination, Highlight, PageBitmap, PageOffset, PageSize, RenderSpec, Rotation,
+    SearchMatch, Selection, SelectionRequest,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -193,87 +194,8 @@ impl DocumentEngine for Engine<'_> {
         })
     }
 
-    fn select(&self, drag: Drag) -> Result<Selection> {
-        let mut selection = Selection::default();
-        let (a, b) = (drag.anchor, drag.head);
-        let lo = a.spec.page.min(b.spec.page);
-        let hi = a.spec.page.max(b.spec.page);
-        ensure!(hi - lo < 64, "一次最多选择 64 页文字");
-        for index in lo..=hi {
-            let page = self.doc()?.pages().get(index as i32)?;
-            let text = page.text()?;
-            if text.is_empty() {
-                continue;
-            }
-            let chars = text.chars();
-            let locate = |hit: Hit, end: bool| -> Result<Option<usize>> {
-                let (x, y) = page.pixels_to_points(
-                    (hit.u * hit.spec.w as f64).round() as i32,
-                    (hit.v * hit.spec.h as f64).round() as i32,
-                    &config(hit.spec),
-                )?;
-                // Starting on white space should not select a distant word.
-                let tolerance = if end { (18., 24.) } else { (3., 3.) };
-                let mut ch = chars.get_char_near_point(
-                    x,
-                    PdfPoints::new(tolerance.0),
-                    y,
-                    PdfPoints::new(tolerance.1),
-                );
-                // Let a drag finish in the margin following a line. A blank
-                // starting point must still miss, even when the end is text.
-                if end && ch.is_none() {
-                    let extent = page.width().value.max(page.height().value);
-                    ch = chars.get_char_near_point(
-                        x,
-                        PdfPoints::new(extent),
-                        y,
-                        PdfPoints::new(24.),
-                    );
-                }
-                Ok(ch.map(|c| c.index()))
-            };
-            let last = text.len() as usize - 1;
-            let mut start = 0;
-            let mut end = last;
-            if index == a.spec.page {
-                let Some(i) = locate(a, false)? else {
-                    return Ok(Selection::default());
-                };
-                if a.spec.page > b.spec.page {
-                    end = i;
-                } else {
-                    start = i;
-                }
-            }
-            if index == b.spec.page {
-                let Some(i) = locate(b, true)? else {
-                    continue;
-                };
-                if b.spec.page < a.spec.page {
-                    start = i;
-                } else {
-                    end = i;
-                }
-            }
-            if end < start {
-                std::mem::swap(&mut start, &mut end);
-            }
-            if !selection.text.is_empty() {
-                selection.text.push_str("\r\n");
-            }
-            for i in start..=end {
-                if let Some(ch) = chars.get(i)?.unicode_char()
-                    && ch != '\0'
-                {
-                    selection.text.push(ch);
-                }
-            }
-
-            let segments = text.segments_subset(start, end - start + 1);
-            selection.boxes.extend(highlights(&page, index, segments)?);
-        }
-        Ok(selection)
+    fn select(&self, request: SelectionRequest) -> Result<Selection> {
+        selection::resolve(self.doc()?, request)
     }
 
     fn search(&self, index: usize, query: &SearchQuery, limit: usize) -> Result<Vec<SearchMatch>> {

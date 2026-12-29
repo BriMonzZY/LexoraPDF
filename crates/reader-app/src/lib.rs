@@ -1,11 +1,12 @@
-//! A single foreground session. The watch slot coalesces wheel/drag bursts.
+//! A single foreground session. The watch slot coalesces wheel/selection bursts.
 //! Only one unit of work can be in PDFium at any time.
 pub mod history;
+pub mod translation;
 
 use anyhow::Result;
 use reader_core::{
-    Bookmark, Destination, Drag, PageBitmap, PageOffset, PageSize, RenderSpec, SearchMatch,
-    Selection,
+    Bookmark, Destination, PageBitmap, PageOffset, PageSize, RenderSpec, SearchMatch, Selection,
+    SelectionRequest,
 };
 use std::{
     path::{Path, PathBuf},
@@ -47,7 +48,7 @@ pub trait DocumentEngine {
     fn bookmarks(&self) -> Result<Vec<Bookmark>>;
     fn locate(&self, target: Destination) -> Result<PageOffset>;
     fn render(&self, spec: RenderSpec) -> Result<PageBitmap>;
-    fn select(&self, drag: Drag) -> Result<Selection>;
+    fn select(&self, selection: SelectionRequest) -> Result<Selection>;
     fn search(&self, page: usize, query: &SearchQuery, limit: usize) -> Result<Vec<SearchMatch>>;
     fn close(&mut self);
 }
@@ -60,7 +61,7 @@ pub struct Intent {
     pub locate: Option<(u64, Destination)>,
     /// Ordered visible pages, thumbnails, then at most two neighbours.
     pub missing: Vec<RenderSpec>,
-    pub drag: Option<(u64, Drag)>,
+    pub selection: Option<(u64, SelectionRequest)>,
     pub search: Option<SearchQuery>,
 }
 
@@ -71,6 +72,7 @@ pub enum Event {
     Measured(usize, Result<Vec<PageSize>>),
     Rendered(RenderSpec, Result<PageBitmap>),
     Selected(u64, Result<Selection>),
+    SelectionTranslated(translation::RequestId, Result<String>),
     Searched(u64, usize, Result<Vec<SearchMatch>>),
     Closed,
     Unavailable(String),
@@ -82,7 +84,7 @@ enum Job {
     Locate(u64, Destination),
     Measure(usize, usize),
     Render(RenderSpec),
-    Select(u64, Drag),
+    Select(u64, SelectionRequest),
     Search(SearchQuery, usize, usize),
     Close,
 }
@@ -106,7 +108,7 @@ impl Worker {
                 Job::Bookmarks => Event::Bookmarks(engine.bookmarks()),
                 Job::Locate(id, target) => Event::Located(id, engine.locate(target)),
                 Job::Render(spec) => Event::Rendered(spec, engine.render(spec)),
-                Job::Select(rev, drag) => Event::Selected(rev, engine.select(drag)),
+                Job::Select(rev, selection) => Event::Selected(rev, engine.select(selection)),
                 Job::Search(query, page, limit) => {
                     Event::Searched(query.id, page, engine.search(page, &query, limit))
                 }
@@ -151,11 +153,11 @@ impl Planner {
             self.navigation = id;
             return Some(Job::Locate(id, target));
         }
-        if let Some((rev, drag)) = request.drag
+        if let Some((rev, selection)) = request.selection
             && self.revision != rev
         {
             self.revision = rev;
-            return Some(Job::Select(rev, drag));
+            return Some(Job::Select(rev, selection));
         }
         if request.bookmarks && !self.bookmarks_sent {
             self.bookmarks_sent = true;
@@ -196,12 +198,21 @@ impl Planner {
 }
 
 pub type Updates = mpsc::Receiver<(u64, Event)>;
-pub type Commands = watch::Sender<Intent>;
+pub struct Commands {
+    pub viewport: watch::Sender<Intent>,
+    pub translate: mpsc::Sender<translation::TranslateSelection>,
+}
 
 pub fn start(
     run: impl FnOnce(Worker) -> Result<()> + Send + 'static,
+    provider: impl translation::TranslationProvider,
 ) -> (Commands, Updates, thread::JoinHandle<()>) {
-    let (commands, mut latest) = watch::channel(Intent::default());
+    let (viewport, mut latest) = watch::channel(Intent::default());
+    let (translate, translations) = mpsc::channel(2);
+    let commands = Commands {
+        viewport,
+        translate,
+    };
     let (events, updates) = mpsc::channel(2);
     let (calls, queue) = mpsc::channel::<Call>(1);
     let report = events.clone();
@@ -217,9 +228,11 @@ pub fn start(
         .name("reader".into())
         .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .unwrap()
                 .block_on(async move {
+                    tokio::spawn(translation::serve(provider, translations, events.clone()));
                     let mut planner = Planner::default();
                     loop {
                         let next = planner.next(&latest.borrow_and_update());
@@ -245,7 +258,7 @@ pub fn start(
                             live.session == planner.session
                                 && match &event {
                                     Event::Selected(rev, _) => {
-                                        live.drag.is_some_and(|(id, _)| id == *rev)
+                                        live.selection.is_some_and(|(id, _)| id == *rev)
                                     }
                                     Event::Rendered(key, _) => live.missing.contains(key),
                                     Event::Searched(id, _, result) => {

@@ -168,8 +168,9 @@ try:
 
         wait_until(lambda: history_paths() == [doc])
         width, height = [n / scale for n in w.GetClientRect(h)[2:]]
-        click(280, 58)
-        time.sleep(0.45)
+        history_x = 207 if width >= 1020 else 176 if width >= 760 else 86
+        click(history_x, 58)
+        time.sleep(0.65)
         top = 84 + max(18, (height - 113 - 498) / 2)
         right = min(width - 18, width / 2 + 355)
         click(right - 36, top + 93)
@@ -201,8 +202,8 @@ try:
     time.sleep(0.25)
     # Exercise the shipped build as well. The driver builds assert the
     # individual result indices, rotations and selection rectangles.
-    if width >= 975:
-        click(370, 58)
+    if width >= 1020:
+        click(295, 58)
         time.sleep(0.25)
         for ch in "screen":
             w.PostMessage(h, c.WM_CHAR, ord(ch), 1)

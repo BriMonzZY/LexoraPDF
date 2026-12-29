@@ -19,7 +19,8 @@ assets::icon_assets!(
         FileClock,
         Trash,
         RotateCcw,
-        CaseSensitive
+        CaseSensitive,
+        Languages
     ]
 );
 struct ReaderAssets;
@@ -41,7 +42,14 @@ impl AssetSource for ReaderAssets {
 
 fn main() {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    let (commands, updates, background) = reader_app::start(reader_pdf::run);
+    let provider = reader_ai::MockProvider::default();
+    #[cfg(feature = "ui-test")]
+    let provider = if std::env::var_os("LEXORA_TEST_SLOW_FIRST").is_some() {
+        reader_ai::MockProvider::with_slow_first_request()
+    } else {
+        provider
+    };
+    let (commands, updates, background) = reader_app::start(reader_pdf::run, provider);
     let (history, storage) = reader_app::history::History::start(reader_store::open);
     gpui_kit::application()
         .with_assets(ReaderAssets)

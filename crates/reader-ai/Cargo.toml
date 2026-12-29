@@ -1,0 +1,10 @@
+[package]
+name = "reader-ai"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+reader-app.workspace = true
+tokio.workspace = true
+anyhow.workspace = true

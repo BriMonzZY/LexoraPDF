@@ -22,17 +22,25 @@ FIXTURE = ROOT / "tests" / "fixtures" / "reader.pdf"
 BOOKMARKS = FIXTURE.with_name("bookmarks.pdf")
 
 
-def run(name, doc, commands, *, user_dir=None, expect_pdf=True):
+def run(name, doc, commands, *, user_dir=None, expect_pdf=True, options=None):
     # Only scenarios that explicitly share a profile should resume an earlier run.
     if user_dir is None:
         with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
-            return run(name, doc, commands, user_dir=Path(tmp), expect_pdf=expect_pdf)
+            return run(
+                name,
+                doc,
+                commands,
+                user_dir=Path(tmp),
+                expect_pdf=expect_pdf,
+                options=options,
+            )
     env = dict(
         os.environ,
         GPUI_KIT_DRIVER="stdin",
         GPUI_KIT_DRIVER_SIZE="1140x800",
         LOCALAPPDATA=str(user_dir),
     )
+    env.update(options or {})
     script = ["wait 850", "windows", *commands, "wait 200", "quit"]
     log = TARGET / (name + ".log")
     with (
@@ -63,9 +71,10 @@ def run(name, doc, commands, *, user_dir=None, expect_pdf=True):
             time.sleep(0.04)
         output.seek(0)
         replies = [json.loads(row) for row in output if row.strip()]
-        assert proc.wait() == 0, log.read_text(encoding="utf8")[-1200:]
-        assert len(replies) == len(script), (len(replies), len(script))
+        exit_code = proc.wait()
         assert all(r["ok"] for r in replies), [r for r in replies if not r["ok"]]
+        assert exit_code == 0, log.read_text(encoding="utf8")[-1200:]
+        assert len(replies) == len(script), (len(replies), len(script))
     trace = log.read_text(encoding="utf8")
     if not expect_pdf:
         assert "first_bitmap_ms=" not in trace
@@ -100,7 +109,7 @@ def smoke():
             "key home",
             "wait 250",
             "key escape",
-            "click 654 58",
+            "click id:next",
             "wait 180",
             "drag 355 337 to 492 379 duration=160",
             "wait 250",
@@ -131,6 +140,263 @@ def smoke():
     widths = [int(x) for x in re.findall(r"page=1 width=(\d+)", trace)]
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
+
+
+def translation():
+    def scenario(name, doc, commands, **options):
+        before = doc.read_bytes(), doc.stat().st_mtime_ns
+        trace = run(
+            name, doc, commands, options={"LEXORA_TEST_CLIPBOARD": "1", **options}
+        )
+        assert before == (doc.read_bytes(), doc.stat().st_mtime_ns)
+        replies = [
+            json.loads(line)
+            for line in (TARGET / f"{name}.jsonl")
+            .read_text(encoding="utf8")
+            .splitlines()
+        ]
+        if "LEXORA_TEST_SCALE" in options:
+            assert {r["scale"] for r in replies if "scale" in r} == {
+                float(options["LEXORA_TEST_SCALE"])
+            }
+        return trace, [r["elements"] for r in replies if "elements" in r]
+
+    trace, found = scenario(
+        "translation",
+        BOOKMARKS,
+        [
+            "find id:auto-translate",
+            "drag 310 371 to 700 403",
+            "wait 400",
+            "find id:translation-popup",
+            "find id:translate",
+            "screenshot target/translation-off.png",
+            "key ctrl-c",
+            "click id:auto-translate",
+            "wait 350",
+            "find id:translation-popup",
+            "down 310 371",
+            "move 700 403",
+            "wait 350",
+            "find id:translation-popup",
+            "up 700 403",
+            "wait 500",
+            "find id:translation-text",
+            "screenshot target/translation.png",
+            "click id:copy-translation",
+            "find id:copy-translation",
+            "key ctrl-c",
+            "click id:dismiss-translation",
+            "wait 300",
+            "find id:translation-popup",
+            "drag 310 371 to 700 403",
+            "wait 180",
+            "find id:translation-text",
+            "key escape",
+            "find id:translation-popup",
+            "key ctrl-c",
+            "key escape",
+            "drag 310 520 to 520 520",
+            "wait 350",
+            "find id:translation-popup",
+            "find id:auto-translate",
+        ],
+    )
+    assert [len(m) for m in found] == [1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1], found
+    assert found[0][0]["label"] == "划词翻译"
+    assert found[0][0]["checked"] is False and found[-1][0]["checked"] is True
+    assert (
+        found[5][0]["label"]
+        == found[8][0]["label"]
+        == "一个页面由许多细小的设计决定构成。\n每行文字都为视线提供了落点。"
+    )
+    assert found[6][0]["label"] == "已复制"
+    assert (
+        trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
+    )
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["82", "32", "82", "82"]
+
+    trace, found = scenario(
+        "translation-order",
+        FIXTURE,
+        [
+            "click id:auto-translate",
+            "drag 310 371 to 700 403",
+            "wait 150",
+            "find id:translation-text",
+            "click 345 371 count=2",
+            "wait 480",
+            "find id:translation-text",
+            "wait 1500",
+            "find id:translation-text",
+            "screenshot target/translation-latest.png",
+            "click 865 320",
+            "find id:translation-popup",
+            "drag 310 371 to 700 403",
+            "wait 80",
+            "find id:translation-text",
+            "click id:auto-translate",
+            "wait 400",
+            "find id:translation-popup",
+            "key ctrl-c",
+            "click id:auto-translate",
+            "wait 350",
+            "find id:translation-popup",
+            "drag 310 371 to 700 403",
+            "wait 80",
+            "key ctrl-w",
+            "wait 450",
+            "find id:translation-popup",
+        ],
+        LEXORA_TEST_SLOW_FIRST="1",
+    )
+    assert [len(m) for m in found] == [1, 1, 1, 0, 1, 0, 0, 0], found
+    assert "正在" in found[0][0]["label"] and "正在" in found[4][0]["label"]
+    assert found[1][0]["label"] == found[2][0]["label"] == "页面"
+    assert re.findall(r"translation_reply=(\d+) accepted=(\w+)", trace) == [
+        ("2", "true"),
+        ("1", "false"),
+        ("3", "false"),
+    ], trace
+    assert trace.count("translation_request=") == 4
+    assert "clipboard_chars=82" in trace
+
+    for scale in ("1", "1.5"):
+        name = "translation-scale-" + scale.replace(".", "")
+        trace, found = scenario(
+            name,
+            FIXTURE,
+            [
+                "click id:auto-translate",
+                "key home",
+                "wait 180",
+                "drag 398 403 to 310 371",
+                "wait 520",
+                "find id:translation-popup",
+                f"screenshot target/{name}.png",
+                "key down",
+                "wait 150",
+                "find id:translation-popup",
+                "key ctrl-=",
+                "wait 300",
+                "find id:translation-popup",
+                "key pagedown",
+                "wait 200",
+                "find id:translation-popup",
+                "key pageup",
+                "wait 200",
+                "find id:translation-popup",
+                "key ctrl-0",
+                "key home",
+                "key escape",
+                "key escape",
+                "key ctrl-r",
+                "wait 450",
+                "drag 906 169 to 874 257",
+                "wait 420",
+                "find id:translation-popup",
+                "screenshot target/translation-rotated.png",
+            ],
+            LEXORA_TEST_SCALE=scale,
+        )
+        assert [len(m) for m in found] == [1, 1, 1, 0, 1, 1], found
+        assert found[0][0]["bounds"]["y"] < 370
+        assert abs(found[0][0]["bounds"]["y"] - found[1][0]["bounds"]["y"] - 48) < 1
+        assert found[2][0]["bounds"] != found[1][0]["bounds"]
+        assert f"page=1 width={int(816 * float(scale))} " in trace, trace
+        assert "selected=53 rects=2" in trace
+        assert "translation_cache_hit" in trace
+
+    trace, found = scenario(
+        "translation-columns",
+        FIXTURE.with_name("columns.pdf"),
+        [
+            "click id:auto-translate",
+            "drag 352 331 to 580 376",
+            "wait 450",
+            "find id:translation-text",
+            "screenshot target/translation-columns.png",
+            "key escape",
+            "key escape",
+            "drag 352 331 to 883 415",
+            "wait 450",
+            "find id:translation-popup",
+            "find id:translation-text",
+            "scroll 820 563 0 -90",
+            "wait 300",
+            "find id:translation-popup",
+            "find id:translation-text",
+            "key escape",
+            "key escape",
+            "drag 675 331 to 883 376",
+            "wait 450",
+            "find id:translation-text",
+            "resize 650 430",
+            "wait 250",
+            "key ctrl-2",
+            "key home",
+            "wait 350",
+            "find id:translation-popup",
+            "screenshot target/translation-small.png",
+            "click id:auto-translate",
+            "find id:translation-popup",
+        ],
+    )
+    assert found[0][0]["label"] == "仅限左栏。\n请将这几行保留在一起。", found
+    assert found[2][0]["label"].splitlines() == [
+        "仅限左栏。",
+        "请将这几行保留在一起。",
+        "从上到下阅读。",
+        "仅限右栏。",
+        "本栏有独立的阅读顺序。",
+        "另起一段。",
+    ], found
+    assert found[1][0]["bounds"] == found[3][0]["bounds"], found
+    assert found[2][0]["bounds"]["y"] > found[4][0]["bounds"]["y"], found
+    assert found[5][0]["label"] == "仅限右栏。\n本栏有独立的阅读顺序。", found
+    r = found[6][0]["bounds"]
+    assert r["x"] >= 170 and r["x"] + r["width"] <= 638
+    assert r["y"] >= 84 and r["y"] + r["height"] <= 401
+    assert not found[7]
+
+    trace, found = scenario(
+        "translation-pages",
+        BOOKMARKS,
+        [
+            "click id:auto-translate",
+            "scroll 740 420 0 -780",
+            "wait 350",
+            "drag 309 308 to 355 629",
+            "wait 450",
+            "find id:translation-popup",
+            "screenshot target/translation-pages.png",
+            "key escape",
+            "key escape",
+            "drag 355 629 to 309 308",
+            "wait 250",
+            "find id:translation-popup",
+            "key escape",
+            "key escape",
+            "key pagedown",
+            "wait 300",
+            "drag 355 337 to 492 379",
+            "wait 450",
+            "find id:translation-text",
+            "screenshot target/translation-chinese.png",
+            "key end",
+            "wait 250",
+            "drag 522 461 to 720 500",
+            "wait 180",
+            "find id:translation-popup",
+        ],
+    )
+    assert [len(m) for m in found] == [1, 1, 1, 0], found
+    assert found[0][0]["bounds"]["y"] > found[1][0]["bounds"]["y"]
+    assert trace.count("selected=40 rects=5") >= 2
+    assert "translation_cache_hit" in trace and "selected=20 rects=2" in trace
+    assert found[2][0]["label"].startswith("Read the first line in the left column."), (
+        found
+    )
 
 
 def progress():
@@ -331,12 +597,12 @@ def history():
             "remove",
             None,
             [
-                "click 132 58",
+                "click id:history",
                 "wait 350",
                 "screenshot target/history-start.png",
                 "click 340 336",
                 "wait 650",
-                "click 283 58",
+                "click id:history",
                 "wait 300",
                 "screenshot target/history-list.png",
                 "click 889 336",
@@ -561,7 +827,7 @@ def search():
             "click 780 58",
             "wait 350",
             "screenshot target/turned-back.png",
-            "click 370 58",
+            "click id:find",
             "wait 150",
             "type 阅读",
             "wait 550",
@@ -712,6 +978,9 @@ if __name__ == "__main__":
         "--bookmarks", action="store_const", const=bookmarks, dest="suite"
     )
     suite.add_argument("--history", action="store_const", const=history, dest="suite")
+    suite.add_argument(
+        "--translation", action="store_const", const=translation, dest="suite"
+    )
     suite.add_argument("--progress", action="store_const", const=progress, dest="suite")
     suite.add_argument("--search", action="store_const", const=search, dest="suite")
     suite.add_argument(

@@ -1,5 +1,5 @@
 //! Value types shared with the UI. All page indices are zero-based internally.
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 pub const CACHE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_EDGE: u32 = 4096;
@@ -185,9 +185,9 @@ pub struct Hit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Drag {
-    pub anchor: Hit,
-    pub head: Hit,
+pub enum SelectionRequest {
+    Drag { anchor: Hit, head: Hit },
+    Word(Hit),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -199,10 +199,22 @@ pub struct Highlight {
     pub bottom: f64,
 }
 
+/// A contiguous run on one page. Indices in PDFium and byte offsets into
+/// the assembled UTF-8 text are different, especially for CJK selections.
+#[derive(Debug)]
+pub struct SelectionSpan {
+    pub page: usize,
+    pub characters: Range<usize>,
+    pub bytes: Range<usize>,
+}
+
 #[derive(Debug, Default)]
 pub struct Selection {
     pub text: String,
     pub boxes: Vec<Highlight>,
+    pub spans: Vec<SelectionSpan>,
+    /// The head of a reverse drag is at the start of the reading order.
+    pub reversed: bool,
 }
 
 /// One occurrence can span multiple lines or text runs.

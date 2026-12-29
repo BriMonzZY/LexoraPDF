@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 reader-core.workspace = true
 reader-app.workspace = true
+reader-ai.workspace = true
 reader-view-logic.workspace = true
 reader-pdf.workspace = true
 reader-store.workspace = true
