@@ -6026,6 +6026,7 @@ dependencies = [
  "pdfium-render",
  "reader-app",
  "reader-core",
+ "sha2",
 ]
 
 [[package]]
@@ -6034,6 +6035,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "reader-app",
+ "reader-core",
  "rusqlite",
  "tempfile",
 ]

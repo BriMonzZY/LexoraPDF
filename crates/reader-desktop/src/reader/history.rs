@@ -6,7 +6,7 @@ use std::ops::Range;
 const RED: u32 = 0xbc393e;
 
 pub(super) struct Panel {
-    store: History,
+    pub(super) store: History,
     entries: Vec<Entry>,
     scroll: UniformListScrollHandle,
     revision: u64,
@@ -117,6 +117,11 @@ impl Reader {
 
     fn history_row(&self, entry: &Entry, cx: &Context<Self>) -> Div {
         let id = entry.id;
+        let progress = if self.progress.as_ref().is_some_and(|p| p.id == id) {
+            self.view.as_ref().map(|v| (v.current(), v.count()))
+        } else {
+            entry.progress
+        };
         let path = entry.path.clone();
         let name = path
             .file_name()
@@ -157,10 +162,19 @@ impl Reader {
                     ),
             )
             .child(
-                div()
+                column()
+                    .items_end()
+                    .gap(p(3.))
                     .flex_shrink_0()
                     .text_size(p(12.))
                     .text_color(rgb(MUTED))
+                    .when_some(progress, |d, (page, count)| {
+                        d.child(div().text_color(rgb(BLUE)).child(format!(
+                            "第 {} / {} 页",
+                            page + 1,
+                            count
+                        )))
+                    })
                     .child(entry.opened_at.clone()),
             )
             .tooltip(move |w, cx| Tooltip::new(full_path.clone()).build(w, cx))
@@ -176,7 +190,7 @@ impl Reader {
             .justify_center()
             .text_color(rgb(MUTED))
             .child(icon("trash", 16.))
-            .tooltip(|w, cx| Tooltip::new("删除这条历史记录，保留原文件").build(w, cx))
+            .tooltip(|w, cx| Tooltip::new("删除这条历史记录，保留原 PDF 文件").build(w, cx))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgb(0xffeaea)).text_color(rgb(RED)))
@@ -257,7 +271,7 @@ impl Reader {
                 .child(
                     div()
                         .text_color(rgb(MUTED))
-                        .child("清空后无法恢复记录，原 PDF 文件会保留。"),
+                        .child("将同时清除阅读进度，原 PDF 文件会保留。"),
                 )
                 .child(row().mt(p(10.)).gap(p(12.)).child(cancel).child(clear));
         }
@@ -340,7 +354,7 @@ impl Reader {
             .text_color(rgb(if h.error.is_some() { RED } else { MUTED }))
             .child(
                 h.error
-                    .unwrap_or("点击文件重新打开。删除历史记录不会删除原 PDF 文件。"),
+                    .unwrap_or("相同内容的文件共享阅读进度。删除最后一条记录时会一并清除进度。"),
             );
         div()
             .absolute()

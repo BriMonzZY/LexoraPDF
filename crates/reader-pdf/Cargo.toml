@@ -9,3 +9,4 @@ reader-core.workspace = true
 reader-app.workspace = true
 anyhow.workspace = true
 pdfium-render.workspace = true
+sha2 = "0.11"

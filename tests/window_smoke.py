@@ -1,6 +1,7 @@
 """Drive a GPUI/D3D window built with ui-test. No global input injection."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,7 +22,11 @@ FIXTURE = ROOT / "tests" / "fixtures" / "reader.pdf"
 BOOKMARKS = FIXTURE.with_name("bookmarks.pdf")
 
 
-def run(name, doc, commands, *, user_dir=TARGET / "smoke-user", expect_pdf=True):
+def run(name, doc, commands, *, user_dir=None, expect_pdf=True):
+    # Only scenarios that explicitly share a profile should resume an earlier run.
+    if user_dir is None:
+        with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+            return run(name, doc, commands, user_dir=Path(tmp), expect_pdf=expect_pdf)
     env = dict(
         os.environ,
         GPUI_KIT_DRIVER="stdin",
@@ -126,6 +131,158 @@ def smoke():
     widths = [int(x) for x in re.findall(r"page=1 width=(\d+)", trace)]
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
+
+
+def progress():
+    with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        profile = Path(tmp)
+        database = profile / "PDFReader" / "history.sqlite3"
+        sample = profile / "双栏 阅读.pdf"
+        sample.write_bytes(BOOKMARKS.read_bytes())
+        original = (sample.read_bytes(), sample.stat().st_mtime_ns)
+
+        def start(name, doc, commands):
+            return run("resume-" + name, doc, commands, user_dir=profile)
+
+        def saved(doc):
+            with closing(
+                sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+            ) as db:
+                assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                return db.execute(
+                    "SELECT page, center_x, top_offset, zoom, rotations FROM documents "
+                    "WHERE doc_hash = ?",
+                    (hashlib.sha256(doc.read_bytes()).digest(),),
+                ).fetchone()
+
+        first = start(
+            "save",
+            sample,
+            [
+                "click 819 58",
+                "click 819 58 mods=shift",
+                "key pagedown",
+                "wait 220",
+                "click 962 58",
+                "click 962 58",
+                "wait 300",
+                "scroll 658 373 -95 -113",
+                "wait 850",
+                "screenshot target/resume-before.png",
+            ],
+        )
+        page, x, y, zoom, turns = saved(sample)
+        assert page == 1 and x > 0.5 and 0 < y < 1
+        assert abs(zoom - 1.44) < 1e-7 and turns == bytes([2, 1, 1, 1])
+        checkpoint = re.findall(r"checkpoint (page=.*)", first)[-1]
+        second = start(
+            "reopen",
+            sample,
+            [
+                "screenshot target/resume-after.png",
+                "key pagedown",
+                "key ctrl-shift-r",  # quit before the periodic save
+            ],
+        )
+        assert "restored " + checkpoint in second, second
+        assert re.findall(r"current_page=(\d+)", second) == ["2", "3"]
+        assert "final_save page=3" in second
+        assert saved(sample)[0] == 2 and saved(sample)[4] == bytes([2, 1, 0, 1])
+
+        via_history = start(
+            "history",
+            None,
+            [
+                "key ctrl-h",
+                "wait 300",
+                "click 340 271",
+                "wait 600",
+                "key ctrl-2",
+                "key down",
+                "key down",
+                "key ctrl-w",  # close document without waiting for a timer
+                "key ctrl-h",
+                "wait 300",
+                "click 340 271",
+                "wait 600",
+                "screenshot target/resume-fit.png",
+            ],
+        )
+        restored = re.findall(r"restored (page=.*)", via_history)
+        assert len(restored) == 2 and restored[0].startswith("page=3 "), via_history
+        assert (
+            "zoom=Width" in restored[1] and "final_save " + restored[1] in via_history
+        )
+        assert saved(sample)[3] is None
+        assert (sample.read_bytes(), sample.stat().st_mtime_ns) == original
+
+        # A different path with identical bytes can resume. Replacing that
+        # file in place with another four-page document must start fresh.
+        other = profile / "副本.pdf"
+        other.write_bytes(sample.read_bytes())
+        copy = start("copy", other, [])
+        assert "restored " + restored[1] in copy
+        other.write_bytes(FIXTURE.read_bytes())
+        replaced = start("replaced", other, ["key pagedown"])
+        assert "restored " not in replaced and "current_page=1" in replaced
+        assert saved(other)[0] == 1 and saved(sample)[0] == 2
+
+        switched = start(
+            "switch",
+            other,
+            [
+                "key down",
+                "key ctrl-h",
+                "wait 250",
+                "screenshot target/resume-list.png",
+                "click 340 336",
+                "wait 650",
+                "key ctrl-h",
+                "wait 250",
+                "click 340 336",
+                "wait 650",
+                "key ctrl-h",
+                "wait 250",
+                "click 889 271",
+                "wait 250",
+                "key escape",
+                "key pagedown",  # deleted record stays forgotten
+            ],
+        )
+        positions = re.findall(r"restored (page=.*)", switched)
+        assert [p.split()[0] for p in positions] == ["page=2", "page=3", "page=2"]
+        assert positions[0] != positions[2] and "zoom=Width" in positions[1]
+        assert saved(other) is None and saved(sample)[0] == 2
+
+        long = stress_file()
+        start(
+            "long",
+            long,
+            [
+                "key ctrl-g",
+                "wait 150",
+                "type 599",
+                "key enter",
+                "key ctrl-r",
+                "key ctrl-2",
+                "wait 250",
+                "key down",
+                "key down",
+            ],
+        )
+        assert saved(long)[0] == 598 and saved(long)[4][598] == 1
+        trace = start("long-reopen", long, ["screenshot target/resume-599.png"])
+        assert re.findall(r"current_page=(\d+)", trace) == ["599"]
+        assert "zoom=Width angle=90" in trace
+        # The viewer must remain usable even if no database can be created.
+        blocked = profile / "unavailable"
+        blocked.mkdir()
+        (blocked / "PDFReader").write_bytes(b"test")
+        offline = run("resume-unavailable", sample, ["key pagedown"], user_dir=blocked)
+        assert "restored " not in offline and "current_page=2" in offline
+        print(
+            "Resume by content, history, immediate quit, mixed rotations and page 599 OK"
+        )
 
 
 def history():
@@ -374,8 +531,15 @@ def search():
     assert "search_done=4 pages=4 errors=0 case=false" in trace
     assert "search_done=0 pages=4 errors=0 case=true" in trace
     assert re.findall(r"search_result=(\d+) page=(\d+)", trace) == [
-        ("1", "2"), ("2", "2"), ("1", "2"), ("2", "2"), ("1", "2"), ("2", "2"),
-        ("1", "1"), ("4", "3"), ("1", "1"),
+        ("1", "2"),
+        ("2", "2"),
+        ("1", "2"),
+        ("2", "2"),
+        ("1", "2"),
+        ("2", "2"),
+        ("1", "1"),
+        ("4", "3"),
+        ("1", "1"),
     ]
     assert "search_closed" in trace
 
@@ -543,6 +707,7 @@ if __name__ == "__main__":
         "--bookmarks", action="store_const", const=bookmarks, dest="suite"
     )
     suite.add_argument("--history", action="store_const", const=history, dest="suite")
+    suite.add_argument("--progress", action="store_const", const=progress, dest="suite")
     suite.add_argument("--search", action="store_const", const=search, dest="suite")
     suite.add_argument(
         "--long-search", action="store_const", const=long_search, dest="suite"

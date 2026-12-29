@@ -422,6 +422,8 @@ impl Reader {
             let angle = v.rotation(i).degrees();
             let detail = if let Some(msg) = &self.problem {
                 msg.clone()
+            } else if self.progress.as_ref().is_some_and(|p| p.failed) {
+                "阅读进度保存失败".into()
             } else if self.copied {
                 "已复制到剪贴板".into()
             } else if !self.selection.text.is_empty() {

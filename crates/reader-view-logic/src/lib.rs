@@ -1,9 +1,11 @@
 //! Continuous layout in logical pixels. Cumulative offsets are f64 so the
 //! last page of a long book is just as precise as the first.
+pub use reader_core::Zoom;
 use reader_core::{
-    CACHE_BYTES, Destination, Highlight, Hit, PageOffset, PageSize, RenderSpec, Rotation,
+    CACHE_BYTES, Destination, Highlight, Hit, PageOffset, PageSize, ReadingProgress, RenderSpec,
+    Rotation,
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 mod scrollbar;
 pub use scrollbar::Scrollbar;
@@ -13,12 +15,6 @@ pub use outline::Outline;
 pub const GAP: f64 = 16.;
 const MARGIN: f64 = 22.;
 const PX_PER_PT: f64 = 96. / 72.;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Zoom {
-    Width,
-    Scale(f64),
-}
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Rect {
@@ -31,7 +27,7 @@ pub struct Rect {
 #[derive(Debug)]
 pub struct Layout {
     sizes: Vec<PageSize>,
-    rotations: Vec<Rotation>,
+    rotations: Arc<[Rotation]>,
     rects: Vec<Rect>,
     pub width: f64,
     pub height: f64,
@@ -57,6 +53,7 @@ enum Anchor {
     Pending(Destination),
     Bookmark(PageOffset),
     Match(Highlight),
+    Resume { center_x: f64, top: f64 },
 }
 
 impl Layout {
@@ -65,7 +62,7 @@ impl Layout {
         sizes[..first.len()].copy_from_slice(first);
         let mut view = Self {
             sizes,
-            rotations: vec![Rotation::R0; pages],
+            rotations: vec![Rotation::R0; pages].into(),
             rects: Vec::with_capacity(pages),
             width,
             height,
@@ -86,7 +83,7 @@ impl Layout {
         self.rects.clear();
         self.content_w = self.width;
         let mut y = GAP;
-        for (&size, &rotation) in self.sizes.iter().zip(&self.rotations) {
+        for (&size, &rotation) in self.sizes.iter().zip(self.rotations.iter()) {
             let size = rotation.size(size);
             let w = match self.zoom {
                 Zoom::Width => (self.width - 2. * MARGIN).max(1.),
@@ -115,7 +112,7 @@ impl Layout {
     pub fn rotate(&mut self, clockwise: bool, all: bool) {
         let page = self.current();
         let range = if all { 0..self.count() } else { page..page + 1 };
-        for rotation in &mut self.rotations[range] {
+        for rotation in &mut Arc::make_mut(&mut self.rotations)[range] {
             *rotation = rotation.turn(clockwise);
         }
         self.layout();
@@ -148,6 +145,37 @@ impl Layout {
         self.jumped = None;
         self.x = x.clamp(0., self.max_x());
         self.y = y.clamp(0., self.max_y());
+    }
+
+    pub fn progress(&self) -> ReadingProgress {
+        let page = self.current();
+        let r = self.rects[page];
+        ReadingProgress {
+            page,
+            center_x: (self.x + self.width * 0.5 - r.x) / r.w,
+            top: (self.y + GAP - r.y) / r.h,
+            zoom: self.zoom,
+            rotations: self.rotations.clone(),
+        }
+    }
+
+    pub fn restore(&mut self, progress: ReadingProgress) -> bool {
+        if !progress.valid_for(self.count()) {
+            return false;
+        }
+        self.zoom = progress.zoom;
+        self.rotations = progress.rotations;
+        self.layout();
+        // Keep the anchor until the user navigates. Pages preceding this one
+        // may still have estimated sizes when the first frame is drawn.
+        self.place(Jump {
+            page: progress.page,
+            anchor: Anchor::Resume {
+                center_x: progress.center_x,
+                top: progress.top,
+            },
+        });
+        true
     }
 
     pub fn jump(&mut self, page: usize) {
@@ -203,6 +231,19 @@ impl Layout {
         let r = self.rects[jump.page];
         let rotation = self.rotation(jump.page);
         let offset = match jump.anchor {
+            Anchor::Resume { center_x, top } => {
+                let x = r.x + center_x * r.w - self.width * 0.5;
+                let y = r.y + top * r.h - GAP;
+                // A shorter viewport must not put the selected page off screen.
+                let y = if y + self.height <= r.y || y >= r.y + r.h {
+                    r.y - GAP
+                } else {
+                    y
+                };
+                self.scroll_to(x, y);
+                self.jumped = Some(jump);
+                return;
+            }
             Anchor::Match(rect) => {
                 let rect = rotation.highlight(rect);
                 let x = if r.w <= self.width {
@@ -354,6 +395,83 @@ mod tests {
     use super::*;
     const A: PageSize = PageSize { w: 612., h: 792. };
     const B: PageSize = PageSize { w: 792., h: 400. };
+
+    #[test]
+    fn progress_roundtrip_tracks_page_space_through_late_measurements() {
+        let mut v = Layout::new(600, &[A], 790., 520.);
+        v.measure(15, &[B, B]);
+        v.measure(549, &[B, B, B]);
+        v.rotate(true, true);
+        v.jump(550);
+        v.rotate(true, false);
+        v.zoom_at(Zoom::Scale(1.44), 330., 150.);
+        v.scroll_to(v.x + 99., v.y + 123.);
+        let p = v.progress();
+        assert_eq!(p.page, 550);
+        assert_eq!(p.rotations[549], Rotation::R90);
+        assert_eq!(p.rotations[550], Rotation::R180);
+        // A later turn must not mutate the queued save.
+        let (x, y) = (v.x, v.y);
+        v.rotate(false, true);
+        let mut resumed = Layout::new(600, &[A], 790., 520.);
+        assert!(resumed.restore(p.clone()));
+        resumed.measure(15, &[B, B]);
+        resumed.measure(549, &[B, B, B]);
+        assert_eq!(resumed.current(), 550);
+        assert_eq!(resumed.zoom, p.zoom);
+        assert_eq!(resumed.rotation(550), Rotation::R180);
+        assert!((resumed.x - x).abs() < 1e-6 && (resumed.y - y).abs() < 1e-6);
+        resumed.scroll_to(0., 0.);
+        resumed.measure(10, &[B]);
+        assert_eq!(resumed.current(), 0);
+    }
+
+    #[test]
+    fn resume_preserves_fit_width_and_clamped_page_number() {
+        let mut v = Layout::new(5, &[A], 800., 630.);
+        v.zoom_at(Zoom::Width, 0., 0.);
+        v.jump(2);
+        v.scroll_to(0., v.y + 201.);
+        let p = v.progress();
+        let mut small = Layout::new(5, &[A], 460., 400.);
+        assert!(small.restore(p.clone()));
+        assert_eq!(small.zoom, Zoom::Width);
+        assert_eq!(small.current(), 2);
+        assert!((small.progress().top - p.top).abs() < 1e-9);
+        assert_eq!(small.max_x(), 0.);
+        small.resize(650., 580.);
+        assert!((small.progress().top - p.top).abs() < 1e-9);
+
+        v.zoom_at(Zoom::Scale(0.2), 0., 0.);
+        v.jump(4);
+        assert!(v.progress().top < 0.);
+        small.resize(800., 630.);
+        assert!(small.restore(v.progress()));
+        assert_eq!(small.current(), 4);
+        assert_eq!(small.y, small.max_y());
+        let before = small.progress();
+        for bad in [
+            ReadingProgress {
+                page: 5,
+                ..before.clone()
+            },
+            ReadingProgress {
+                center_x: f64::NAN,
+                ..before.clone()
+            },
+            ReadingProgress {
+                zoom: Zoom::Scale(0.),
+                ..before.clone()
+            },
+            ReadingProgress {
+                rotations: Arc::new([]),
+                ..before.clone()
+            },
+        ] {
+            assert!(!small.restore(bad));
+            assert_eq!(small.progress(), before);
+        }
+    }
 
     #[test]
     fn rotation_updates_rasters_and_keeps_search_in_view() {

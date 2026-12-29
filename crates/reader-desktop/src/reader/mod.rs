@@ -4,6 +4,7 @@ mod controls;
 mod directory;
 mod find;
 mod history;
+mod progress;
 mod ui;
 
 use cache::Cache;
@@ -89,6 +90,8 @@ pub struct Reader {
     session: u64,
     file: Option<PathBuf>,
     view: Option<Layout>,
+    pending_view: Option<Layout>,
+    progress: Option<progress::Tracker>,
     cache: Cache,
     wanted: Vec<RenderSpec>,
     failed: Vec<RenderSpec>,
@@ -182,6 +185,8 @@ impl Reader {
             session: 0,
             file: None,
             view: None,
+            pending_view: None,
+            progress: None,
             cache: Cache::default(),
             wanted: vec![],
             failed: vec![],
@@ -230,6 +235,8 @@ impl Reader {
         if self.unavailable {
             return;
         }
+        self.finish_reading();
+        self.pending_view = None;
         self.session += 1;
         self.history.hide();
         self.find.close(window, cx);
@@ -281,13 +288,7 @@ impl Reader {
                     .is_some_and(|f| f.password.is_some());
                 self.commands.send_modify(|req| req.open = None);
                 match result {
-                    Ok(doc) => {
-                        let (width, height) = self.dimensions(w);
-                        self.view = Some(Layout::new(doc.count, &doc.first, width, height));
-                        if let Some(path) = &self.file {
-                            self.update_history(HistoryCommand::Record(path.clone()), w, cx);
-                        }
-                    }
+                    Ok(doc) => self.begin_reading(doc, w, cx),
                     Err(OpenError::Password) => {
                         self.locked = true;
                         if tried_password {
@@ -320,7 +321,7 @@ impl Reader {
                 }
             }
             Event::Measured(first, result) => {
-                if let Some(v) = &mut self.view {
+                if let Some(v) = self.view.as_mut().or(self.pending_view.as_mut()) {
                     match result {
                         Ok(sizes) => v.measure(first, &sizes),
                         Err(err) => self.problem = Some(err.to_string()),
@@ -512,5 +513,6 @@ impl Reader {
             req.drag = drag;
             true
         });
+        self.watch_progress(w, cx);
     }
 }

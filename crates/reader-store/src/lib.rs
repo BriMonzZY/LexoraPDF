@@ -1,7 +1,8 @@
 //! Local reading history. The SQLite connection stays on the storage thread.
 use anyhow::{Context, Result, ensure};
-use reader_app::history::{Command, Entry, HistoryStore};
-use rusqlite::Connection;
+use reader_app::history::{Command, Entry, HistoryStore, Recorded};
+use reader_core::{ReadingProgress, Rotation, Zoom};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{env, fs, path::PathBuf, time::Duration};
 
 pub struct Store(Connection);
@@ -17,58 +18,161 @@ pub fn open() -> Result<Store> {
 }
 
 impl Store {
-    fn init(db: Connection) -> Result<Self> {
+    fn init(mut db: Connection) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(3))?;
         db.pragma_update(None, "secure_delete", true)?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 1, "历史数据库版本过高");
+        // Serialize the version check with the migration on concurrent startup.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(version <= 2, "历史数据库版本过高");
         if version == 0 {
-            db.execute_batch(
-                "BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS recent_files (
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS recent_files (
                      id INTEGER PRIMARY KEY AUTOINCREMENT,
                      path TEXT NOT NULL COLLATE NOCASE UNIQUE,
                      opened_at INTEGER NOT NULL
-                 );
-                 PRAGMA user_version = 1;
-                 COMMIT;",
+                 );",
             )?;
         }
+        if version < 2 {
+            tx.execute_batch(
+                "ALTER TABLE recent_files ADD COLUMN doc_hash BLOB;
+                 CREATE INDEX recent_hash ON recent_files(doc_hash);
+                 CREATE TABLE documents (
+                     doc_hash BLOB NOT NULL PRIMARY KEY,
+                     page_count INTEGER NOT NULL,
+                     page INTEGER NOT NULL,
+                     center_x REAL NOT NULL,
+                     top_offset REAL NOT NULL,
+                     zoom REAL,
+                     rotations BLOB NOT NULL
+                 ) STRICT;
+                 PRAGMA user_version = 2;",
+            )?;
+        }
+        tx.commit()?;
         Ok(Self(db))
+    }
+
+    fn forget_unreferenced(db: &Connection) -> Result<()> {
+        db.execute(
+            "DELETE FROM documents WHERE NOT EXISTS (
+             SELECT 1 FROM recent_files WHERE recent_files.doc_hash = documents.doc_hash
+         )",
+            [],
+        )?;
+        Ok(())
+    }
+
+    fn load(db: &Connection, hash: &[u8; 32], pages: usize) -> Result<Option<ReadingProgress>> {
+        let progress = db
+            .query_row(
+                "SELECT page, center_x, top_offset, zoom, rotations FROM documents
+             WHERE doc_hash = ?1 AND page_count = ?2 AND length(rotations) = ?2
+               AND page >= 0 AND page < page_count",
+                params![hash, pages as i64],
+                |row| {
+                    let page = row.get::<_, i64>(0)? as usize;
+                    let center_x = row.get(1)?;
+                    let top = row.get(2)?;
+                    let zoom = row
+                        .get::<_, Option<f64>>(3)?
+                        .map_or(Zoom::Width, Zoom::Scale);
+                    let turns: Vec<u8> = row.get(4)?;
+                    let rotations: Option<Vec<_>> =
+                        turns.into_iter().map(Rotation::from_quarters).collect();
+                    Ok(rotations.map(|rotations| ReadingProgress {
+                        page,
+                        center_x,
+                        top,
+                        zoom,
+                        rotations: rotations.into(),
+                    }))
+                },
+            )
+            .optional()?
+            .flatten();
+        Ok(progress.filter(|p| p.valid_for(pages)))
     }
 }
 
 impl HistoryStore for Store {
+    fn record(&mut self, path: PathBuf, hash: Option<[u8; 32]>, pages: usize) -> Result<Recorded> {
+        let path = std::path::absolute(path)?;
+        let tx = self.0.transaction()?;
+        // A new id protects a reopened file from stale deletes and saves.
+        tx.execute(
+            "INSERT OR REPLACE INTO recent_files (path, opened_at, doc_hash)
+             VALUES (?1, unixepoch(), ?2)",
+            params![path.to_str().context("文件路径无法编码")?, hash],
+        )?;
+        let id = tx.last_insert_rowid();
+        Self::forget_unreferenced(&tx)?;
+        let progress = match hash {
+            Some(hash) => Self::load(&tx, &hash, pages)?,
+            None => None,
+        };
+        tx.commit()?;
+        Ok(Recorded { id, progress })
+    }
+
+    fn save(&mut self, id: i64, progress: ReadingProgress) -> Result<()> {
+        let count = progress.rotations.len();
+        ensure!(progress.valid_for(count), "阅读进度无效");
+        // NULL zoom means fit to the current window. One byte per page
+        // stores only user turns, never the /Rotate embedded in the PDF.
+        let zoom = match progress.zoom {
+            Zoom::Width => None,
+            Zoom::Scale(factor) => Some(factor),
+        };
+        let turns: Vec<_> = progress.rotations.iter().map(|&r| r as u8).collect();
+        // A deleted record must not be recreated by autosave or window close.
+        self.0.execute(
+            "INSERT OR REPLACE INTO documents
+             (doc_hash, page_count, page, center_x, top_offset, zoom, rotations)
+             SELECT doc_hash, ?2, ?3, ?4, ?5, ?6, ?7 FROM recent_files
+             WHERE id = ?1 AND doc_hash IS NOT NULL",
+            params![
+                id,
+                count as i64,
+                progress.page as i64,
+                progress.center_x,
+                progress.top,
+                zoom,
+                turns
+            ],
+        )?;
+        Ok(())
+    }
+
     fn execute(&mut self, command: Command) -> Result<Vec<Entry>> {
-        match command {
-            Command::Record(path) => {
-                let path = std::path::absolute(path)?;
-                // A new id orders opens within the same second and protects
-                // a reopened file from a stale delete in a different window.
-                self.0.execute(
-                    "INSERT OR REPLACE INTO recent_files (path, opened_at) VALUES (?1, unixepoch())",
-                    [path.to_str().context("文件路径无法编码")?],
-                )?;
-            }
-            Command::Remove(id) => {
-                self.0
-                    .execute("DELETE FROM recent_files WHERE id = ?1", [id])?;
-            }
-            Command::ClearThrough(id) => {
-                self.0
-                    .execute("DELETE FROM recent_files WHERE id <= ?1", [id])?;
-            }
-            Command::List => {}
+        let removal = match command {
+            Command::Remove(id) => Some(("DELETE FROM recent_files WHERE id = ?1", id)),
+            Command::ClearThrough(id) => Some(("DELETE FROM recent_files WHERE id <= ?1", id)),
+            Command::List => None,
+        };
+        if let Some((sql, id)) = removal {
+            let tx = self.0.transaction()?;
+            tx.execute(sql, [id])?;
+            Self::forget_unreferenced(&tx)?;
+            tx.commit()?;
         }
         let mut stmt = self.0.prepare(
-            "SELECT id, path, strftime('%Y-%m-%d %H:%M', opened_at, 'unixepoch', 'localtime')
-             FROM recent_files ORDER BY id DESC",
+            "SELECT id, path, strftime('%Y-%m-%d %H:%M', opened_at, 'unixepoch', 'localtime'),
+                    page, page_count
+             FROM recent_files LEFT JOIN documents USING (doc_hash)
+             ORDER BY id DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Entry {
                 id: row.get(0)?,
                 path: PathBuf::from(row.get::<_, String>(1)?),
                 opened_at: row.get(2)?,
+                progress: row
+                    .get::<_, Option<i64>>(3)?
+                    .zip(row.get::<_, Option<i64>>(4)?)
+                    .filter(|&(page, count)| (0..count).contains(&page))
+                    .map(|(page, count)| (page as usize, count as usize)),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -80,14 +184,109 @@ mod tests {
     use super::*;
     use reader_app::history::History;
 
+    fn position(zoom: Zoom) -> ReadingProgress {
+        ReadingProgress {
+            page: 2,
+            center_x: 0.65,
+            top: 0.283,
+            zoom,
+            rotations: [Rotation::R90, Rotation::R0, Rotation::R270, Rotation::R180].into(),
+        }
+    }
+
+    #[test]
+    fn v1_migration_preserves_history_and_progress_survives_restart() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("history.sqlite3");
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "CREATE TABLE recent_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            opened_at INTEGER NOT NULL);
+            INSERT INTO recent_files (path, opened_at) VALUES ('old.pdf', unixepoch());
+            PRAGMA user_version = 1;",
+        )?;
+        let mut store = Store::init(db)?;
+        assert_eq!(
+            store.execute(Command::List)?[0].path,
+            PathBuf::from("old.pdf")
+        );
+        let hash = Some([7; 32]);
+        let a = store.record("甲.pdf".into(), hash, 4)?;
+        assert!(a.progress.is_none());
+        store.save(a.id, position(Zoom::Scale(1.44)))?;
+        drop(store);
+        let mut store = Store::init(Connection::open(&path)?)?;
+        let b = store.record("乙.pdf".into(), hash, 4)?;
+        assert_eq!(b.progress, Some(position(Zoom::Scale(1.44))));
+        assert_eq!(store.execute(Command::List)?[0].progress, Some((2, 4)));
+        store.save(b.id, position(Zoom::Width))?;
+        assert!(
+            store
+                .record("乙.pdf".into(), Some([1; 32]), 4)?
+                .progress
+                .is_none()
+        );
+        assert_eq!(
+            store.record("甲.pdf".into(), hash, 4)?.progress,
+            Some(position(Zoom::Width))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stale_writes_cannot_restore_forgotten_progress() -> Result<()> {
+        let mut store = Store::init(Connection::open_in_memory()?)?;
+        let hash = [4; 32];
+        let a = store.record("a.pdf".into(), Some(hash), 4)?;
+        let b = store.record("b.pdf".into(), Some(hash), 4)?;
+        store.save(a.id, position(Zoom::Width))?;
+        store.execute(Command::Remove(a.id))?;
+        store.save(a.id, position(Zoom::Scale(2.)))?;
+        assert_eq!(
+            Store::load(&store.0, &hash, 4)?,
+            Some(position(Zoom::Width))
+        );
+        store.execute(Command::ClearThrough(b.id))?;
+        store.save(b.id, position(Zoom::Width))?;
+        assert!(
+            store
+                .record("b.pdf".into(), Some(hash), 4)?
+                .progress
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_mismatched_rows_do_not_block_opening() -> Result<()> {
+        let mut store = Store::init(Connection::open_in_memory()?)?;
+        let hash = [9; 32];
+        let a = store.record("a.pdf".into(), Some(hash), 4)?;
+        store.save(a.id, position(Zoom::Width))?;
+        assert!(Store::load(&store.0, &hash, 5)?.is_none());
+        for sql in [
+            "UPDATE documents SET page = -1",
+            "UPDATE documents SET zoom = 0",
+            "UPDATE documents SET rotations = X'00030902'",
+            "UPDATE documents SET rotations = X'01'",
+        ] {
+            store.save(a.id, position(Zoom::Width))?;
+            store.0.execute(sql, [])?;
+            assert!(Store::load(&store.0, &hash, 4)?.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn recent_order_dedup_and_single_deletion_use_the_full_path() -> Result<()> {
         let mut store = Store::init(Connection::open_in_memory()?)?;
         let a = std::path::absolute("第一章/笔记.pdf")?;
         let b = std::path::absolute("第二章/笔记.pdf")?;
-        let first = store.execute(Command::Record(a.clone()))?[0].id;
-        store.execute(Command::Record(b.clone()))?;
-        let rows = store.execute(Command::Record(a.clone()))?;
+        let first = store.record(a.clone(), Some([1; 32]), 4)?.id;
+        store.record(b.clone(), Some([2; 32]), 4)?;
+        store.record(a.clone(), Some([1; 32]), 4)?;
+        let rows = store.execute(Command::List)?;
         assert_eq!(rows.len(), 2);
         assert_eq!((&rows[0].path, &rows[1].path), (&a, &b));
         assert_eq!(rows[0].opened_at.len(), 16);
@@ -104,14 +303,14 @@ mod tests {
         let path = tmp.path().join("history.sqlite3");
         let db = path.clone();
         let (history, thread) = History::start(move || Store::init(Connection::open(&db)?));
-        drop(history.request(Command::Record("文档.pdf".into())));
-        drop(history.request(Command::Record("sample.pdf".into())));
+        drop(history.record("文档.pdf".into(), Some([1; 32]), 4));
+        drop(history.record("sample.pdf".into(), Some([2; 32]), 4));
         drop(history);
         thread.join().unwrap();
         let mut store = Store::init(Connection::open(path)?)?;
         let rows = store.execute(Command::List)?;
         assert_eq!(rows.len(), 2);
-        store.execute(Command::Record("文档.pdf".into()))?;
+        store.record("文档.pdf".into(), Some([1; 32]), 4)?;
         let rest = store.execute(Command::ClearThrough(rows[0].id))?;
         assert_eq!(rest.len(), 1);
         assert!(store.execute(Command::ClearThrough(rest[0].id))?.is_empty());

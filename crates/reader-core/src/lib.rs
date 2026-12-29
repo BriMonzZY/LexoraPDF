@@ -1,4 +1,5 @@
 //! Value types shared with the UI. All page indices are zero-based internally.
+use std::sync::Arc;
 
 pub const CACHE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_EDGE: u32 = 4096;
@@ -52,13 +53,18 @@ pub enum Rotation {
 }
 
 impl Rotation {
+    const TURNS: [Self; 4] = [Self::R0, Self::R90, Self::R180, Self::R270];
+
+    pub fn from_quarters(quarters: u8) -> Option<Self> {
+        Self::TURNS.get(quarters as usize).copied()
+    }
+
     pub fn degrees(self) -> usize {
         self as usize * 90
     }
 
     pub fn turn(self, clockwise: bool) -> Self {
-        let turns = [Self::R0, Self::R90, Self::R180, Self::R270];
-        turns[(self as usize + if clockwise { 1 } else { 3 }) % 4]
+        Self::TURNS[(self as usize + if clockwise { 1 } else { 3 }) % 4]
     }
 
     pub fn size(self, size: PageSize) -> PageSize {
@@ -90,6 +96,36 @@ impl Rotation {
             right: x.max(u),
             bottom: y.max(v),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    Width,
+    Scale(f64),
+}
+
+/// Fractions of the current displayed page at the viewport's horizontal
+/// centre and top reading margin. They may lie outside a short page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadingProgress {
+    pub page: usize,
+    pub center_x: f64,
+    pub top: f64,
+    pub zoom: Zoom,
+    pub rotations: Arc<[Rotation]>,
+}
+
+impl ReadingProgress {
+    pub fn valid_for(&self, pages: usize) -> bool {
+        self.page < pages
+            && self.rotations.len() == pages
+            && self.center_x.is_finite()
+            && self.top.is_finite()
+            && match self.zoom {
+                Zoom::Width => true,
+                Zoom::Scale(factor) => (0.2..=6.).contains(&factor),
+            }
     }
 }
 

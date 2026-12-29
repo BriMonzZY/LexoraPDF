@@ -6,7 +6,11 @@
 
 | 测试项 | 操作与结果 |
 | --- | --- |
-| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，16 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，21 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 阅读进度 | 在四页样本中将各页分别旋转 180°、90°、90°、90°，停在第 2 页，放大至 144% 并横纵滚动。重启后首张正文位图即为第 2 页，滚动坐标仍为 (233.20, 1793.74) 逻辑像素。重启前后正文截图逐像素一致。 |
+| 关闭与切换 | 调整第 3 页旋转角度后立即退出，从历史记录重开。切换到适合宽度，滚动后立即按 Ctrl + W，再次重开。两次均恢复最后一次操作。切换两份文件分别恢复各自的位置。600 页样本直接回到第 599 页，保留适合宽度及 90° 旋转。 |
+| 进度与历史 | 内容完全相同的副本沿用进度，同一路径换成另一份同页数 PDF 后从首页开始。删除当前文档的最后一条历史后继续翻页并退出，记录和进度均未复现。无法创建数据库时仍可打开并翻页。 |
+| 便携版续读 | 用同一临时用户目录两次启动正式版。第二次仅按一次 ↓ 并在定时保存前关闭窗口。两次退出后均为第 2 页、144%、顺时针 90°，横向位置相同，纵向恰好增加 48 个逻辑像素。PDF 字节及修改时间未变。 |
 | 页面旋转 | 在窗口中顺时针旋转整份文档，再单独逆时针转回首页。转动后的拖选和原方向拖选都选中 53 个字符、两行文字，选区随页面复位，书签可跳至仍然旋转的第 3 页。检查了文档字节和修改时间，均未改变。引擎测试另核对 90°、180°、270° 下的位图、文字和坐标。 |
 | 搜索 | 在四页样本中搜索“阅读”命中两处。翻到第二处再旋转，文字与高亮仍然重合。搜索“PAGE”命中四处，可跨页向前、向后循环。开启大小写匹配后结果为零。检查了快捷键、按钮和 650 × 430 窗口。 |
 | 长文档搜索 | 将正在搜索的“e”替换为“screen”，600 页各命中一处。Shift + Enter 从首条回到第 600 条，Enter 返回第一条。再次更换查询后按 Esc 取消，未再收到结果跳转，按 Page Down 正常翻到第 2 页。 |
@@ -27,25 +31,31 @@
 
 | 场景 | 首张位图到达 | 位图缓存峰值 | 进程峰值工作集 | 释放图像数 |
 | --- | ---: | ---: | ---: | ---: |
-| GPUI 调试驱动，4 页交互 | 63 ms | 39.59 MiB | 318.88 MiB | 15 |
-| GPUI 调试驱动，4 页三级书签 | 61 ms | 26.74 MiB | 230.81 MiB | 0 |
-| GPUI 调试驱动，历史记录重开和单条删除 | 61 ms | 23.40 MiB | 223.05 MiB | 0 |
-| GPUI 调试驱动，600 页压力测试 | 63 ms | 69.69 MiB | 349.62 MiB | 76 |
-| GPUI 调试驱动，600 页缩略图滚动及跳转 | 66 ms | 46.19 MiB | 238.88 MiB | 2 |
-| GPUI 调试驱动，600 条书签滚动及跳转 | 59 ms | 31.00 MiB | 204.77 MiB | 2 |
-| GPUI 调试驱动，中英文搜索和单页旋转 | 70 ms | 26.74 MiB | 233.24 MiB | 4 |
-| GPUI 调试驱动，整份旋转和拖选 | 61 ms | 26.77 MiB | 282.23 MiB | 8 |
-| GPUI 调试驱动，600 页搜索 | 72 ms | 31.53 MiB | 215.32 MiB | 4 |
+| GPUI 调试驱动，4 页交互 | 109 ms | 39.59 MiB | 317.05 MiB | 15 |
+| GPUI 调试驱动，4 页三级书签 | 122 ms | 26.74 MiB | 229.08 MiB | 0 |
+| GPUI 调试驱动，历史记录重开和单条删除 | 62 ms | 23.40 MiB | 222.96 MiB | 0 |
+| GPUI 调试驱动，600 页压力测试 | 79 ms | 69.69 MiB | 344.43 MiB | 76 |
+| GPUI 调试驱动，600 页缩略图滚动及跳转 | 107 ms | 43.79 MiB | 231.97 MiB | 2 |
+| GPUI 调试驱动，600 条书签滚动及跳转 | 101 ms | 31.00 MiB | 203.82 MiB | 2 |
+| GPUI 调试驱动，中英文搜索和单页旋转 | 117 ms | 26.74 MiB | 233.00 MiB | 4 |
+| GPUI 调试驱动，整份旋转和拖选 | 73 ms | 26.77 MiB | 231.73 MiB | 8 |
+| GPUI 调试驱动，600 页搜索 | 63 ms | 31.53 MiB | 213.79 MiB | 4 |
+| GPUI 调试驱动，重开后恢复第 2 页 | 93 ms | 54.99 MiB | 285.50 MiB | 2 |
+| GPUI 调试驱动，重开后恢复第 599 页 | 80 ms | 33.54 MiB | 215.54 MiB | 0 |
+| Release 测试驱动，重开后恢复第 2 页 | 67 ms | 54.99 MiB | 308.62 MiB | 2 |
+| Release 测试驱动，重开后恢复第 599 页 | 65 ms | 33.54 MiB | 201.29 MiB | 0 |
 | Release 测试驱动，中英文搜索和单页旋转 | 33 ms | 26.74 MiB | 218.71 MiB | 4 |
 | Release 测试驱动，整份旋转和拖选 | 36 ms | 26.77 MiB | 215.62 MiB | 8 |
 | Release 测试驱动，600 页搜索 | 36 ms | 31.53 MiB | 199.98 MiB | 4 |
-| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 515.79 MiB | 未埋点 |
+| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 579.79 MiB | 未埋点 |
 
-每项记录最后一次本机运行。调试驱动和发布版的输入速度、操作序列和截图开销不同，不宜据此比较两种构建的性能。600 页样本由同一页版式重复生成，页号不同，便于复现快速翻页和缓存淘汰，不能代表大型扫描件或复杂工程图纸。
+表中为各场景最近一次本机实测数据。Release 测试驱动的搜索与拖选数据沿用上次记录。调试驱动和发布版的输入速度、操作序列和截图开销不同，不宜据此比较两种构建的性能。600 页样本由同一页版式重复生成，页号不同，便于复现快速翻页和缓存淘汰，不能代表大型扫描件或复杂工程图纸。
 
 首张位图耗时从发起打开请求算到窗口接收第一张正文位图，未计入进程启动和最终屏幕呈现。缓存只统计保留的 BGRA 字节数。进程工作集由 Windows 统计，包含渲染中的临时缓冲和框架等开销。释放计数为缓存移除旧图并向 GPUI 请求释放的次数，不代表显存已同步归还。
 
 ## 窗口截图
+
+[重开后的位置](phase1/resume-after.png) · [历史记录中的页码](phase1/resume-list.png) · [第 599 页续读](phase1/resume-599.png)
 
 [中文搜索](phase1/search.png) · [旋转后高亮](phase1/rotate.png) · [旋转后拖选](phase1/rotated-selection.png) · [第 600 条匹配](phase1/search-600.png)
 
@@ -71,19 +81,21 @@ cargo test --locked --workspace
 cargo build --locked --features ui-test
 python tests/window_smoke.py
 python tests/window_smoke.py --history
+python tests/window_smoke.py --progress
 python tests/window_smoke.py --bookmarks
 python tests/window_smoke.py --search
 python tests/window_smoke.py --long-search
 python tests/window_smoke.py --stress
 .\packaging\windows\build.ps1 -Offline
 python tests/windows_release.py
+python tests/windows_progress.py
 ```
 
-[调试驱动脚本](../tests/window_smoke.py) 通过标准输入操作本次测试启动的应用，日志和截图写入 `target`。压力测试自动生成 `target/长文档 600.pdf`。[发布版脚本](../tests/windows_release.py) 只向本次启动的进程窗口和文件对话框发送消息，退出后检查进程返回值。两个脚本都需要可用的图形桌面。
+[调试驱动脚本](../tests/window_smoke.py) 通过标准输入操作本次测试启动的应用，日志和截图写入 `target`。压力测试自动生成 `target/长文档 600.pdf`。[发布版脚本](../tests/windows_release.py) 只向本次启动的进程窗口和文件对话框发送消息，退出后检查进程返回值。[便携版续读测试](../tests/windows_progress.py) 使用 `pywin32` 操作打包后的阅读器，再通过只读连接核对两次退出后的进度。运行这些脚本需要可用的图形桌面。
 
-所有窗口测试仅为本次启动的进程设置独立的 `LOCALAPPDATA`。历史记录测试使用 `target` 下的临时目录，便携版测试使用 `target/release-user`，不改动真实用户的历史记录。
+所有窗口测试仅为本次启动的进程设置独立的 `LOCALAPPDATA`。调试驱动及便携版续读测试使用 `target` 下的临时目录，文件对话框测试使用 `target/release-user`，不改动真实用户的历史记录。
 
-在同一台机器上使用带测试驱动的独立 Release 构建，重复验证旋转、搜索和长文档。下面的命令把测试程序留在 `target/optimized-test`，再恢复普通 Release 构建。便携包不包含测试驱动。
+在同一台机器上使用带测试驱动的独立 Release 构建，重复验证阅读进度、旋转、搜索和长文档。下面的命令把测试程序留在 `target/optimized-test`，再恢复普通 Release 构建。便携包不包含测试驱动。
 
 ```powershell
 cargo build --release --locked --bin pdf-reader --features ui-test,gpui-kit/driver-in-release
@@ -93,13 +105,14 @@ cargo build --release --locked --bin pdf-reader
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --search
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --long-search
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --history
+python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --progress
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --bookmarks
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --stress
 ```
 
 ## 验证边界
 
-便携版通过系统对话框打开 600 页文档，验证历史记录写入和单条删除。向该窗口发送目录、搜索、旋转、翻页和缩放操作后，窗口保持响应，退出码为 0。退出后复查测试数据库，记录数仍为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。
+便携版通过系统对话框打开 600 页文档，验证历史记录写入和单条删除。向该窗口发送目录、搜索、旋转、翻页和缩放操作后，窗口保持响应，退出码为 0。测试数据库从版本 1 自动升级到版本 2。退出后复查，历史和进度记录均为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。
 
 搜索结果、旋转方向、选区和跳转通过带驱动的实际窗口日志和截图核验。调试版与独立 Release 测试版的 10 张新截图中，中文搜索、旋转高亮、跨页跳转、大小写匹配、窄窗口、关闭搜索、旋转后的书签跳转和第 600 条匹配共 8 张逐字节一致。另两张拖选和转回原方向的截图经逐像素比较，差异仅在左侧缩略图区域，各颜色通道的最大差值为 2（范围 0 至 255）。正文和选区像素完全一致。
 
