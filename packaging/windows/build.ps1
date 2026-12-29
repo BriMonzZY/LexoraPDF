@@ -26,6 +26,17 @@ try {
     $out = Join-Path $root 'dist/LexoraPDF-x64'
     New-Item -ItemType Directory -Force -Path "$out/licenses/pdfium" | Out-Null
     Copy-Item -LiteralPath "$($metadata.target_directory)/release/LexoraPDF.exe","$pdf/pdfium.dll","$PSScriptRoot/NOTICE.md" -Destination $out
+    # Notify Windows Explorer to refresh the icon when overwriting LexoraPDF.exe in place.
+    try {
+        if (-not ('LexoraShellNotify' -as [type])) {
+            Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class LexoraShellNotify { [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, IntPtr dwItem2); }'
+        }
+        $exeOut = (Resolve-Path -LiteralPath "$out/LexoraPDF.exe").Path
+        [LexoraShellNotify]::SHChangeNotify(0x00002000, 0x0005, $exeOut, [IntPtr]::Zero)
+        [LexoraShellNotify]::SHChangeNotify(0x08000000, 0x0000, $null, [IntPtr]::Zero)
+    } catch {
+        # Non-fatal in headless environments without a shell.
+    }
     $info = (Get-Item -LiteralPath "$out/LexoraPDF.exe").VersionInfo
     if ($info.ProductName -cne 'LexoraPDF' -or $info.FileDescription -cne 'LexoraPDF' -or
         $info.InternalName -cne 'LexoraPDF' -or $info.OriginalFilename -cne 'LexoraPDF.exe') {
