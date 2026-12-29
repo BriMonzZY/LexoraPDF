@@ -18,7 +18,7 @@ import win32process
 
 user = windll.user32
 user.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-exe = Path("dist/PDFReader-x64/pdf-reader.exe").resolve()
+exe = Path("dist/LexoraPDF-x64/LexoraPDF.exe").resolve()
 doc = Path("target/长文档 600.pdf").resolve()
 before = doc.stat()
 app_data = Path("target/release-user").resolve()
@@ -64,6 +64,9 @@ try:
     )
     # The native window can exist before the first GPUI frame is interactive.
     time.sleep(1.4)
+    assert proc.name() == "LexoraPDF.exe", proc.name()
+    assert w.GetWindowText(h) == "LexoraPDF", w.GetWindowText(h)
+    print("Welcome title", w.GetWindowText(h), flush=True)
     scale = user.GetDpiForWindow(h) / 96
     print(
         "window", w.GetClassName(h), w.GetClientRect(h), "DPI factor", scale, flush=True
@@ -130,6 +133,7 @@ try:
     time.sleep(0.18)
     w.PostMessage(dlg, c.WM_COMMAND, 1, 0)
     wait_until(lambda: not find_dialog())
+    wait_until(lambda: w.GetWindowText(h) == f"{doc.name} - LexoraPDF")
     time.sleep(0.9)
     print(
         "title",
@@ -150,7 +154,7 @@ try:
     print("packaged PDFium confirmed, PDF opened via system dialog", flush=True)
     # Verify persistence without relying on screen visibility. Only click
     # delete after confirming this process saved the sample in its test profile.
-    db_path = app_data / "PDFReader" / "history.sqlite3"
+    db_path = app_data / "LexoraPDF" / "history.sqlite3"
     wait_until(db_path.exists)
     with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
 

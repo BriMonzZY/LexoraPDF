@@ -1,5 +1,5 @@
 [package]
-name = "reader-desktop"
+name = "LexoraPDF"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,10 +15,6 @@ image.workspace = true
 
 [build-dependencies]
 embed-resource = "3"
-
-[[bin]]
-name = "pdf-reader"
-path = "src/main.rs"
 
 [features]
 ui-test = ["gpui-kit/driver"]

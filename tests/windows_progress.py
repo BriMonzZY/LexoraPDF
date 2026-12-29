@@ -15,7 +15,7 @@ import win32gui as w
 import win32process
 
 ROOT = Path(__file__).resolve().parents[1]
-EXE = ROOT / "dist" / "PDFReader-x64" / "pdf-reader.exe"
+EXE = ROOT / "dist" / "LexoraPDF-x64" / "LexoraPDF.exe"
 PDF = EXE.with_name("example.pdf")
 USER = ctypes.windll.user32
 USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -28,7 +28,7 @@ def window(pid):
         if (
             win32process.GetWindowThreadProcessId(h)[1] == pid
             and w.IsWindowVisible(h)
-            and PDF.name in w.GetWindowText(h)
+            and w.GetWindowText(h) == f"{PDF.name} - LexoraPDF"
         ):
             handles.append(h)
 
@@ -88,7 +88,7 @@ def launch(profile, first):
             process.wait()
             raise
 
-    database = profile / "PDFReader" / "history.sqlite3"
+    database = profile / "LexoraPDF" / "history.sqlite3"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert db.execute("SELECT count(*) FROM recent_files").fetchone() == (1,)

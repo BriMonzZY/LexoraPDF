@@ -2,7 +2,7 @@ use super::*;
 use controls::Action;
 use gpui_kit::component::tooltip::Tooltip;
 
-const MARK: &[u8] = include_bytes!("../../../../resources/pdf-reader.svg");
+const MARK: &[u8] = include_bytes!("../../../../resources/LexoraPDF.svg");
 const WELCOME: &[u8] = include_bytes!("../../../../resources/welcome.svg");
 
 fn art(bytes: &[u8]) -> Img {
@@ -494,7 +494,7 @@ impl Render for Reader {
                     .gap(p(8.))
                     .pl(p(6.))
                     .child(art(MARK).size(p(21.)))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("PDF 阅读器")),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(APP_NAME)),
             )
             .child(
                 div()
@@ -504,7 +504,7 @@ impl Render for Reader {
                     .text_center()
                     .truncate()
                     .text_color(rgb(MUTED))
-                    .when(self.file.is_some(), |d| d.child(self.title())),
+                    .when_some(self.document_name(), |d, name| d.child(name)),
             );
         let body = if let Some(v) = &self.view {
             self.canvas(v, cx)

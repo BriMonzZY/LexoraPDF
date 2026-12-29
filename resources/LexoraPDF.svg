@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <title>PDF 阅读器</title>
+  <title>LexoraPDF</title>
   <rect width="128" height="128" rx="27" fill="#102F58"/>
   <path fill="#FFFFFF" d="M14 44C18 41 22 39.5 26 38.5C30 37.5 35 37 40 37C50 37 59 41 62 47V101C53 90 29 89 14 98Z"/>
   <path fill="#FF501F" d="M26 38.5C30 37.5 35 37 40 37V59L33 53L26 59Z"/>

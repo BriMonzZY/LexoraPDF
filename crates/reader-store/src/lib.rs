@@ -2,8 +2,15 @@
 use anyhow::{Context, Result, ensure};
 use reader_app::history::{Command, Entry, HistoryStore, Recorded};
 use reader_core::{ReadingProgress, Rotation, Zoom};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{env, fs, path::PathBuf, time::Duration};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::{
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const HISTORY_DB: &str = "history.sqlite3";
 
 pub struct Store(Connection);
 
@@ -12,9 +19,32 @@ pub fn open() -> Result<Store> {
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .context("找不到本地应用数据目录")?;
-    let dir = base.join("PDFReader");
+    open_in(&base)
+}
+
+fn open_in(base: &Path) -> Result<Store> {
+    let dir = base.join("LexoraPDF");
     fs::create_dir_all(&dir)?;
-    Store::init(Connection::open(dir.join("history.sqlite3"))?)
+    let path = dir.join(HISTORY_DB);
+    if !path.try_exists()? {
+        let legacy = base.join("PDFReader").join(HISTORY_DB);
+        if legacy.try_exists()? {
+            // Ask SQLite for a consistent snapshot, including any committed WAL pages.
+            // Publish it only once, even if two windows start at the same time.
+            let source = Connection::open_with_flags(legacy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let snapshot = tempfile::NamedTempFile::new_in(&dir)?.into_temp_path();
+            source.execute(
+                "VACUUM INTO ?1",
+                [snapshot.to_str().context("历史数据库路径无法编码")?],
+            )?;
+            if let Err(err) = snapshot.persist_noclobber(&path)
+                && err.error.kind() != ErrorKind::AlreadyExists
+            {
+                return Err(err.error.into());
+            }
+        }
+    }
+    Store::init(Connection::open(path)?)
 }
 
 impl Store {
@@ -192,6 +222,40 @@ mod tests {
             zoom,
             rotations: [Rotation::R90, Rotation::R0, Rotation::R270, Rotation::R180].into(),
         }
+    }
+
+    #[test]
+    fn imports_legacy_progress_once_without_changing_the_original() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let old = tmp.path().join("PDFReader");
+        fs::create_dir(&old)?;
+        let mut legacy = Store::init(Connection::open(old.join(HISTORY_DB))?)?;
+        legacy.0.pragma_update(None, "journal_mode", "WAL")?;
+        let hash = [5; 32];
+        let id = legacy.record("示例.pdf".into(), Some(hash), 4)?.id;
+        let p = position(Zoom::Scale(1.44));
+        legacy.save(id, p.clone())?;
+
+        let mut migrated = open_in(tmp.path())?;
+        assert!(tmp.path().join("LexoraPDF").join(HISTORY_DB).is_file());
+        assert_eq!(migrated.execute(Command::List)?[0].id, id);
+        assert_eq!(Store::load(&migrated.0, &hash, 4)?, Some(p.clone()));
+        migrated.execute(Command::Remove(id))?;
+        drop(migrated);
+        assert!(open_in(tmp.path())?.execute(Command::List)?.is_empty());
+        assert_eq!(Store::load(&legacy.0, &hash, 4)?, Some(p));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_import_allows_retry() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let old = tmp.path().join("PDFReader");
+        fs::create_dir(&old)?;
+        fs::write(old.join(HISTORY_DB), b"not a database")?;
+        assert!(open_in(tmp.path()).is_err());
+        assert!(!tmp.path().join("LexoraPDF").join(HISTORY_DB).exists());
+        Ok(())
     }
 
     #[test]

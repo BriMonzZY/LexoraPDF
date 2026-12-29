@@ -3,14 +3,28 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let resources = "../../resources";
-        println!("cargo:rerun-if-changed={resources}/pdf-reader.ico");
-        println!("cargo:rerun-if-changed={resources}/pdf-reader.rc");
+        let name = env!("CARGO_PKG_NAME");
+        let version = env!("CARGO_PKG_VERSION");
+        let version_numbers = format!(
+            "{},{},{},0",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH")
+        );
+        let macros = [
+            format!("APP_NAME=\"{name}\""),
+            format!("APP_FILENAME=\"{name}.exe\""),
+            format!("APP_VERSION=\"{version}\""),
+            format!("APP_VERSION_NUMBERS={version_numbers}"),
+        ];
+        println!("cargo:rerun-if-changed={resources}/{name}.ico");
+        println!("cargo:rerun-if-changed={resources}/{name}.rc");
         embed_resource::compile(
-            format!("{resources}/pdf-reader.rc"),
-            embed_resource::ParamsIncludeDirs([resources]),
+            format!("{resources}/{name}.rc"),
+            embed_resource::ParamsMacrosAndIncludeDirs(macros, [resources]),
         )
         .manifest_required()
-        .expect("embed the PDF reader icon");
+        .expect("embed the Windows application icon and version information");
     }
 
     let dll = "../../packaging/windows/pdfium-x64/pdfium.dll";
@@ -24,5 +38,5 @@ fn main() {
         .parent()
         .unwrap()
         .join("pdfium.dll");
-    fs::copy(dll, dest).expect("copy the bundled x64 PDFium next to pdf-reader.exe");
+    fs::copy(dll, dest).expect("copy the bundled x64 PDFium next to the executable");
 }

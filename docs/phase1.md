@@ -1,4 +1,4 @@
-# 第一阶段验证记录
+# LexoraPDF 第一阶段验证记录
 
 本机使用 Windows x64、Rust 1.101.0 MSVC、GPUI Kit 1.1.0、GPUI 0.3.0 和 PDFium 151.0.7891.0。窗口测试使用实际 Direct3D 窗口，系统显示缩放为 175%。初始客户区为 1140 × 800 逻辑像素，对应 1995 × 1400 物理像素。
 
@@ -6,7 +6,9 @@
 
 | 测试项 | 操作与结果 |
 | --- | --- |
-| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，21 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，23 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 应用名称 | 便携版进程名为 `LexoraPDF.exe`，文件属性中的产品名称、文件说明和内部名称均为 `LexoraPDF`。未打开文档时系统窗口标题为 `LexoraPDF`，打开文件后为 `长文档 600.pdf - LexoraPDF`。核对了 21 张实测截图左上角的名称和图标。 |
+| 旧版历史迁移 | 在独立目录中模拟升级，新版首次读取旧库后恢复第 2 页的阅读进度，旧库字节保持一致。Rust 测试另覆盖未合并到主库的 WAL 数据、从新库删除记录后不重复导入、导入失败不留下空库。 |
 | 阅读进度 | 在四页样本中将各页分别旋转 180°、90°、90°、90°，停在第 2 页，放大至 144% 并横纵滚动。重启后首张正文位图即为第 2 页，滚动坐标仍为 (233.20, 1793.74) 逻辑像素。重启前后正文截图逐像素一致。 |
 | 关闭与切换 | 调整第 3 页旋转角度后立即退出，从历史记录重开。切换到适合宽度，滚动后立即按 Ctrl + W，再次重开。两次均恢复最后一次操作。切换两份文件分别恢复各自的位置。600 页样本直接回到第 599 页，保留适合宽度及 90° 旋转。 |
 | 进度与历史 | 内容完全相同的副本沿用进度，同一路径换成另一份同页数 PDF 后从首页开始。删除当前文档的最后一条历史后继续翻页并退出，记录和进度均未复现。无法创建数据库时仍可打开并翻页。 |
@@ -31,25 +33,25 @@
 
 | 场景 | 首张位图到达 | 位图缓存峰值 | 进程峰值工作集 | 释放图像数 |
 | --- | ---: | ---: | ---: | ---: |
-| GPUI 调试驱动，4 页交互 | 109 ms | 39.59 MiB | 317.05 MiB | 15 |
-| GPUI 调试驱动，4 页三级书签 | 122 ms | 26.74 MiB | 229.08 MiB | 0 |
-| GPUI 调试驱动，历史记录重开和单条删除 | 62 ms | 23.40 MiB | 222.96 MiB | 0 |
-| GPUI 调试驱动，600 页压力测试 | 79 ms | 69.69 MiB | 344.43 MiB | 76 |
-| GPUI 调试驱动，600 页缩略图滚动及跳转 | 107 ms | 43.79 MiB | 231.97 MiB | 2 |
-| GPUI 调试驱动，600 条书签滚动及跳转 | 101 ms | 31.00 MiB | 203.82 MiB | 2 |
-| GPUI 调试驱动，中英文搜索和单页旋转 | 117 ms | 26.74 MiB | 233.00 MiB | 4 |
-| GPUI 调试驱动，整份旋转和拖选 | 73 ms | 26.77 MiB | 231.73 MiB | 8 |
-| GPUI 调试驱动，600 页搜索 | 63 ms | 31.53 MiB | 213.79 MiB | 4 |
-| GPUI 调试驱动，重开后恢复第 2 页 | 93 ms | 54.99 MiB | 285.50 MiB | 2 |
-| GPUI 调试驱动，重开后恢复第 599 页 | 80 ms | 33.54 MiB | 215.54 MiB | 0 |
+| GPUI 调试驱动，4 页交互 | 149 ms | 39.59 MiB | 371.34 MiB | 15 |
+| GPUI 调试驱动，4 页三级书签 | 114 ms | 26.74 MiB | 232.27 MiB | 0 |
+| GPUI 调试驱动，历史记录重开和单条删除 | 47 ms | 23.40 MiB | 217.02 MiB | 0 |
+| GPUI 调试驱动，600 页压力测试 | 76 ms | 69.69 MiB | 343.05 MiB | 76 |
+| GPUI 调试驱动，600 页缩略图滚动及跳转 | 69 ms | 44.59 MiB | 233.35 MiB | 2 |
+| GPUI 调试驱动，600 条书签滚动及跳转 | 109 ms | 31.00 MiB | 204.75 MiB | 2 |
+| GPUI 调试驱动，中英文搜索和单页旋转 | 135 ms | 26.74 MiB | 236.76 MiB | 4 |
+| GPUI 调试驱动，整份旋转和拖选 | 111 ms | 26.77 MiB | 233.62 MiB | 8 |
+| GPUI 调试驱动，600 页搜索 | 99 ms | 31.53 MiB | 215.80 MiB | 4 |
+| GPUI 调试驱动，重开后恢复第 2 页 | 111 ms | 54.99 MiB | 277.99 MiB | 2 |
+| GPUI 调试驱动，重开后恢复第 599 页 | 100 ms | 33.54 MiB | 218.65 MiB | 0 |
 | Release 测试驱动，重开后恢复第 2 页 | 67 ms | 54.99 MiB | 308.62 MiB | 2 |
 | Release 测试驱动，重开后恢复第 599 页 | 65 ms | 33.54 MiB | 201.29 MiB | 0 |
 | Release 测试驱动，中英文搜索和单页旋转 | 33 ms | 26.74 MiB | 218.71 MiB | 4 |
 | Release 测试驱动，整份旋转和拖选 | 36 ms | 26.77 MiB | 215.62 MiB | 8 |
 | Release 测试驱动，600 页搜索 | 36 ms | 31.53 MiB | 199.98 MiB | 4 |
-| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 579.79 MiB | 未埋点 |
+| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 527.14 MiB | 未埋点 |
 
-表中为各场景最近一次本机实测数据。Release 测试驱动的搜索与拖选数据沿用上次记录。调试驱动和发布版的输入速度、操作序列和截图开销不同，不宜据此比较两种构建的性能。600 页样本由同一页版式重复生成，页号不同，便于复现快速翻页和缓存淘汰，不能代表大型扫描件或复杂工程图纸。
+表中为各场景最近一次本机实测数据。独立 Release 测试驱动的数据沿用改名前的记录。调试驱动和发布版的输入速度、操作序列和截图开销不同，不宜据此比较两种构建的性能。600 页样本由同一页版式重复生成，页号不同，便于复现快速翻页和缓存淘汰，不能代表大型扫描件或复杂工程图纸。
 
 首张位图耗时从发起打开请求算到窗口接收第一张正文位图，未计入进程启动和最终屏幕呈现。缓存只统计保留的 BGRA 字节数。进程工作集由 Windows 统计，包含渲染中的临时缓冲和框架等开销。释放计数为缓存移除旧图并向 GPUI 请求释放的次数，不代表显存已同步归还。
 
@@ -98,22 +100,22 @@ python tests/windows_progress.py
 在同一台机器上使用带测试驱动的独立 Release 构建，重复验证阅读进度、旋转、搜索和长文档。下面的命令把测试程序留在 `target/optimized-test`，再恢复普通 Release 构建。便携包不包含测试驱动。
 
 ```powershell
-cargo build --release --locked --bin pdf-reader --features ui-test,gpui-kit/driver-in-release
+cargo build --release --locked --bin LexoraPDF --features ui-test,gpui-kit/driver-in-release
 New-Item -ItemType Directory -Force -Path target/optimized-test | Out-Null
-Copy-Item -LiteralPath 'target/release/pdf-reader.exe','target/release/pdfium.dll' -Destination target/optimized-test
-cargo build --release --locked --bin pdf-reader
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --search
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --long-search
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --history
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --progress
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --bookmarks
-python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --stress
+Copy-Item -LiteralPath 'target/release/LexoraPDF.exe','target/release/pdfium.dll' -Destination target/optimized-test
+cargo build --release --locked --bin LexoraPDF
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --search
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --long-search
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --history
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --progress
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --bookmarks
+python tests/window_smoke.py --exe target/optimized-test/LexoraPDF.exe --stress
 ```
 
 ## 验证边界
 
-便携版通过系统对话框打开 600 页文档，验证历史记录写入和单条删除。向该窗口发送目录、搜索、旋转、翻页和缩放操作后，窗口保持响应，退出码为 0。测试数据库从版本 1 自动升级到版本 2。退出后复查，历史和进度记录均为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。
+便携版通过系统对话框打开 600 页文档，验证历史记录写入和单条删除。向该窗口发送目录、搜索、旋转、翻页和缩放操作后，窗口保持响应，退出码为 0。数据库从版本 1 到版本 2 的升级由 Rust 测试覆盖。退出后复查，历史和进度记录均为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。
 
-搜索结果、旋转方向、选区和跳转通过带驱动的实际窗口日志和截图核验。调试版与独立 Release 测试版的 10 张新截图中，中文搜索、旋转高亮、跨页跳转、大小写匹配、窄窗口、关闭搜索、旋转后的书签跳转和第 600 条匹配共 8 张逐字节一致。另两张拖选和转回原方向的截图经逐像素比较，差异仅在左侧缩略图区域，各颜色通道的最大差值为 2（范围 0 至 255）。正文和选区像素完全一致。
+搜索结果、旋转方向、选区和跳转通过带驱动的实际窗口日志和截图核验。改名前保存的调试版与独立 Release 测试版的 10 组截图中，中文搜索、旋转高亮、跨页跳转、大小写匹配、窄窗口、关闭搜索、旋转后的书签跳转和第 600 条匹配共 8 张逐字节一致。另两张拖选和转回原方向的截图经逐像素比较，差异仅在左侧缩略图区域，各颜色通道的最大差值为 2（范围 0 至 255）。正文和选区像素完全一致。
 
 实际窗口测试使用 175% 显示缩放。100% 和 150% 的坐标换算由自动化测试覆盖，尚未在这两档系统缩放下重新运行桌面窗口。选区原文和高亮经过断言和截图核对，未对系统剪贴板进行回读。未在无开发环境的干净机器上验证安装，也未对 GPU 显存或长期运行作专项测试。

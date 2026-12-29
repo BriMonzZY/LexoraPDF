@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "LexoraPDF"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "gpui-kit",
+ "image",
+ "reader-app",
+ "reader-core",
+ "reader-pdf",
+ "reader-store",
+ "reader-view-logic",
+]
+
+[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6003,20 +6017,6 @@ dependencies = [
 [[package]]
 name = "reader-core"
 version = "0.1.0"
-
-[[package]]
-name = "reader-desktop"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "gpui-kit",
- "image",
- "reader-app",
- "reader-core",
- "reader-pdf",
- "reader-store",
- "reader-view-logic",
-]
 
 [[package]]
 name = "reader-pdf"

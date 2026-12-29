@@ -1,19 +1,20 @@
 <div align="center">
 
-<img src="resources\pdf-reader.svg" width="112" height="112" alt="LexoraPDF 标志">
+<img src="resources/LexoraPDF.svg" width="112" height="112" alt="LexoraPDF 标志">
 
 # LexoraPDF
 
-**现代、轻量化的PDF阅读器**
+**现代、轻量的 PDF 阅读应用**
 
+</div>
 
-Rust 原生桌面应用，支持离线阅读、阅读进度记忆、全文搜索、页面旋转、历史记录、PDF 书签导航、连续滚动、缩放、文字选择和复制。当前交付对应 [架构规划](ARCHITECTURE.md) 第一阶段，提前实现了第二阶段的文字选择。无需配置 API Key，应用只读打开原文件。
+LexoraPDF 是用 Rust 开发的 Windows 原生桌面应用，支持离线阅读、阅读进度记忆、全文搜索、页面旋转、历史记录、PDF 书签导航、连续滚动、缩放、文字选择和复制。当前交付对应 [架构规划](ARCHITECTURE.md) 第一阶段，提前实现了第二阶段的文字选择。无需配置 API Key，应用只读打开原文件。
 
 ![展开三级书签并点击双栏阅读，正文跳到第二页](docs/phase1/bookmark-jump.png)
 
 ## 直接运行
 
-在本次工作区双击 [pdf-reader.exe](dist/PDFReader-x64/pdf-reader.exe)，或者将 [便携包](dist/PDFReader-x64.zip) 整体解压。保留程序同目录下的 `pdfium.dll`。可以用包内的 `example.pdf` 试读。需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+在本次工作区双击 [LexoraPDF.exe](dist/LexoraPDF-x64/LexoraPDF.exe)，或者将 [便携包](dist/LexoraPDF-x64.zip) 整体解压。保留程序同目录下的 `pdfium.dll`。可以用包内的 `example.pdf` 试读。需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
 
 | 目的 | 操作 |
 | --- | --- |
@@ -48,7 +49,7 @@ Rust 原生桌面应用，支持离线阅读、阅读进度记忆、全文搜索
 
 成功打开的 PDF 按最近打开顺序排列。重复打开同一路径会将其移到首位，位于不同文件夹的同名文件分别列出。若文件已移动或无法访问，阅读器会保留当前文档并提示重新选择文件。历史记录中的失效条目仍可删除。
 
-数据库位于 `%LOCALAPPDATA%\PDFReader\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹和阅读进度。密码、PDF 正文、选区和搜索词不会写入数据库。旧版历史会自动保留，阅读进度从升级后开始记录。
+数据库位于 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹和阅读进度。密码、PDF 正文、选区和搜索词不会写入数据库。首次创建数据库时，LexoraPDF 会自动导入旧版的历史和已有进度。旧数据库保留原样，之后的修改和清空操作只影响新库。
 
 删除同一内容的最后一条历史记录时会一并清除进度。清空历史记录会清除全部进度。若希望从头阅读，可以按 Home 回到首页。
 
@@ -69,7 +70,7 @@ cargo test --locked --workspace
 .\packaging\windows\build.ps1
 ```
 
-打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/PDFReader-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
+打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
 
 ## 当前实现
 
@@ -80,7 +81,7 @@ cargo test --locked --workspace
 | [reader-app](crates/reader-app/src/lib.rs) | 文档接口、Tokio 调度、逐页搜索、会话和请求版本校验。 |
 | [reader-store](crates/reader-store/src/lib.rs) | 在专用线程中迁移 SQLite 数据库，保存、读取和删除历史记录与阅读进度。 |
 | [reader-pdf](crates/reader-pdf/src/lib.rs) | 文档线程独占 PDFium，通过绝对路径加载 DLL，渲染 BGRA，读取书签、页内目标、文字和行框。 |
-| [reader-desktop](crates/reader-desktop/src/reader) | GPUI Kit 组件、窗口事件、缩略图与目录树、缓存、选区和搜索高亮。 |
+| [LexoraPDF](crates/reader-desktop/src/reader) | GPUI Kit 组件、窗口事件、缩略图与目录树、缓存、选区和搜索高亮。 |
 
 - 固定倍率范围为 20% 到 600%。位图缓存上限为 128 MiB，每幅位图上限为 32 MiB，单边最多 4096 像素。高倍率下可能限制清晰度，状态栏会提示。
 - 目录树按原文顺序显示嵌入的 PDF 书签。仅支持本文档内的跳转，保留当前缩放设置。不会打开书签中的外部地址或文件。书签超过 10 万条或标题合计超过 16 MiB 时会在侧栏提示，缩略图和正文仍可使用。

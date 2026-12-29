@@ -17,7 +17,7 @@ import psutil
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "target"
-EXE = TARGET / "debug" / "pdf-reader.exe"
+EXE = TARGET / "debug" / "LexoraPDF.exe"
 FIXTURE = ROOT / "tests" / "fixtures" / "reader.pdf"
 BOOKMARKS = FIXTURE.with_name("bookmarks.pdf")
 
@@ -136,7 +136,7 @@ def smoke():
 def progress():
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         profile = Path(tmp)
-        database = profile / "PDFReader" / "history.sqlite3"
+        database = profile / "LexoraPDF" / "history.sqlite3"
         sample = profile / "双栏 阅读.pdf"
         sample.write_bytes(BOOKMARKS.read_bytes())
         original = (sample.read_bytes(), sample.stat().st_mtime_ns)
@@ -175,6 +175,10 @@ def progress():
         assert page == 1 and x > 0.5 and 0 < y < 1
         assert abs(zoom - 1.44) < 1e-7 and turns == bytes([2, 1, 1, 1])
         checkpoint = re.findall(r"checkpoint (page=.*)", first)[-1]
+        # Simulate an upgrade with the last version's profile layout.
+        legacy = profile / "PDFReader"
+        database.parent.rename(legacy)
+        original_db = (legacy / database.name).read_bytes()
         second = start(
             "reopen",
             sample,
@@ -185,6 +189,7 @@ def progress():
             ],
         )
         assert "restored " + checkpoint in second, second
+        assert (legacy / database.name).read_bytes() == original_db
         assert re.findall(r"current_page=(\d+)", second) == ["2", "3"]
         assert "final_save page=3" in second
         assert saved(sample)[0] == 2 and saved(sample)[4] == bytes([2, 1, 0, 1])
@@ -277,7 +282,7 @@ def progress():
         # The viewer must remain usable even if no database can be created.
         blocked = profile / "unavailable"
         blocked.mkdir()
-        (blocked / "PDFReader").write_bytes(b"test")
+        (blocked / "LexoraPDF").write_bytes(b"test")
         offline = run("resume-unavailable", sample, ["key pagedown"], user_dir=blocked)
         assert "restored " not in offline and "current_page=2" in offline
         print(
@@ -289,7 +294,7 @@ def history():
     # Every process shares an isolated profile, never the user's history.
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         profile = Path(tmp)
-        database = profile / "PDFReader" / "history.sqlite3"
+        database = profile / "LexoraPDF" / "history.sqlite3"
 
         def records():
             with closing(sqlite3.connect(database)) as db:

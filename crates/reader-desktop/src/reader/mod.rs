@@ -7,6 +7,7 @@ mod history;
 mod progress;
 mod ui;
 
+use crate::APP_NAME;
 use cache::Cache;
 use directory::{Directory, HEADER, Tab};
 use gpui_kit::{
@@ -217,12 +218,11 @@ impl Reader {
         s
     }
 
-    fn title(&self) -> String {
+    fn document_name(&self) -> Option<String> {
         self.file
             .as_ref()
             .and_then(|f| f.file_name())
             .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "PDF 阅读器".into())
     }
 
     fn change_file(
@@ -256,7 +256,11 @@ impl Reader {
         self.password
             .update(cx, |input, cx| input.set_value("", window, cx));
         window.focus(&self.focus, cx);
-        window.set_window_title(&self.title());
+        let title = self.document_name().map_or_else(
+            || APP_NAME.to_owned(),
+            |name| format!("{name} - {APP_NAME}"),
+        );
+        window.set_window_title(&title);
         let open = self
             .file
             .clone()

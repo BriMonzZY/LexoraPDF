@@ -1,4 +1,4 @@
-# Build an offline-capable portable reader from the locked Rust graph.
+# Build the portable LexoraPDF package from the locked Rust graph.
 [CmdletBinding()]
 param([switch]$Offline)
 
@@ -17,15 +17,20 @@ try {
     }
     $flags = @('--locked')
     if ($Offline) { $flags += '--offline' }
-    cargo build --release --bin pdf-reader @flags
+    cargo build --release --bin LexoraPDF @flags
     if ($LASTEXITCODE) { throw 'Release build failed.' }
 
     $metadata = cargo metadata --format-version 1 --filter-platform x86_64-pc-windows-msvc @flags | ConvertFrom-Json
     if ($LASTEXITCODE) { throw 'Could not read Cargo metadata.' }
 
-    $out = Join-Path $root 'dist/PDFReader-x64'
+    $out = Join-Path $root 'dist/LexoraPDF-x64'
     New-Item -ItemType Directory -Force -Path "$out/licenses/pdfium" | Out-Null
-    Copy-Item -LiteralPath "$($metadata.target_directory)/release/pdf-reader.exe","$pdf/pdfium.dll","$PSScriptRoot/NOTICE.md" -Destination $out
+    Copy-Item -LiteralPath "$($metadata.target_directory)/release/LexoraPDF.exe","$pdf/pdfium.dll","$PSScriptRoot/NOTICE.md" -Destination $out
+    $info = (Get-Item -LiteralPath "$out/LexoraPDF.exe").VersionInfo
+    if ($info.ProductName -cne 'LexoraPDF' -or $info.FileDescription -cne 'LexoraPDF' -or
+        $info.InternalName -cne 'LexoraPDF' -or $info.OriginalFilename -cne 'LexoraPDF.exe') {
+        throw 'Unexpected LexoraPDF executable metadata.'
+    }
     Copy-Item -LiteralPath "$pdf/version.json" -Destination "$out/licenses/pdfium"
     Copy-Item -LiteralPath "$PSScriptRoot/LICENSE-LUCIDE" -Destination "$out/licenses"
     Get-ChildItem -File -LiteralPath "$pdf/licenses" | Copy-Item -Destination "$out/licenses/pdfium"
@@ -53,9 +58,9 @@ try {
         [void]$credits.AppendLine()
     }
     [IO.File]::WriteAllText("$out/licenses/rust.txt",$credits.ToString())
-    $zip = Join-Path $root 'dist/PDFReader-x64.zip'
+    $zip = Join-Path $root 'dist/LexoraPDF-x64.zip'
     Compress-Archive -LiteralPath $out -DestinationPath $zip -Force
-    Get-Item -LiteralPath "$out/pdf-reader.exe",$zip | Select-Object FullName,Length
+    Get-Item -LiteralPath "$out/LexoraPDF.exe",$zip | Select-Object FullName,Length
 } finally {
     $env:CARGO_HOME = $oldCargo
     Pop-Location

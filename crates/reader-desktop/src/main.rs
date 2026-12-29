@@ -8,6 +8,8 @@ use gpui_kit::{
 use reader::Reader;
 use std::borrow::Cow;
 
+const APP_NAME: &str = env!("CARGO_BIN_NAME");
+
 assets::icon_assets!(
     ReaderIcons,
     [
@@ -44,6 +46,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(ReaderAssets)
         .run(move |cx| {
+            cx.set_app_identity(APP_NAME, APP_NAME);
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Light, None, cx);
             cx.on_window_closed(|cx, _| {
@@ -59,6 +62,10 @@ fn main() {
                 size.height = size.height.min(screen.height * 0.90);
             }
             let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(APP_NAME.into()),
+                    ..TitleBar::title_bar_options()
+                }),
                 window_bounds: Some(WindowBounds::centered(None, size, cx)),
                 window_min_size: Some(gpui_kit::size(px(650.), px(430.))),
                 ..TitleBar::window_options()
