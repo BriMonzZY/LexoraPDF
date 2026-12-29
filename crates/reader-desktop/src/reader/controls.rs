@@ -1,0 +1,273 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Open,
+    History,
+    Close,
+    Sidebar,
+    Copy,
+    Previous,
+    Next,
+    Zoom(f64),
+    Actual,
+    Fit,
+    Submit,
+}
+
+impl Reader {
+    pub(super) fn reset_selection(&mut self) {
+        self.gesture = None;
+        self.selection = Selection::default();
+        self.copied = false;
+        self.drag = None;
+        self.copy_when_ready = false;
+        self.revision += 1;
+    }
+
+    fn choose(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开 PDF".into()),
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = weak.update_in(cx, |s, w, cx| s.change_file(Some(path), None, w, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn command(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        use self::Action::*;
+        w.focus(&self.focus, cx);
+        if !matches!(action, History) {
+            self.history.hide();
+        }
+        match action {
+            Open => self.choose(w, cx),
+            History => self.toggle_history(w, cx),
+            Close => self.change_file(None, None, w, cx),
+            Submit => self.unlock(w, cx),
+            Sidebar => self.sidebar = !self.sidebar,
+            Copy => {
+                // Ctrl+C can arrive before PDFium returns the final mouse-up range.
+                self.copy_when_ready = self.drag.is_some() && self.resolved != self.revision;
+                if !self.copy_when_ready && !self.selection.text.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.selection.text.clone()));
+                    self.copied = true;
+                }
+            }
+            _ => {
+                if let Some(v) = &mut self.view {
+                    let (x, y) = (v.width * 0.5, v.height * 0.5);
+                    match action {
+                        Previous => v.jump(v.current().saturating_sub(1)),
+                        Next => v.jump(v.current() + 1),
+                        Zoom(f) => v.zoom_by(f, x, y),
+                        Actual => v.zoom_at(reader_view_logic::Zoom::Scale(1.), x, y),
+                        Fit => v.zoom_at(reader_view_logic::Zoom::Width, x, y),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        use self::Action::*;
+        let k = &event.keystroke;
+        let key = k.key.as_str();
+        if k.modifiers.control && key == "h" {
+            self.command(History, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.history.visible {
+            match key {
+                "escape" if self.history.confirming => self.history.confirming = false,
+                "escape" => self.history.hide(),
+                "o" if k.modifiers.control => self.command(Open, w, cx),
+                _ => return,
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" {
+            if self.locked {
+                self.change_file(None, None, w, cx);
+            }
+            self.reset_selection();
+            w.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if !self.focus.is_focused(w) {
+            return;
+        }
+        let action = if k.modifiers.control {
+            match key {
+                "o" => Open,
+                "w" => Close,
+                "c" => Copy,
+                "+" | "=" | "add" => Zoom(1.2),
+                "-" | "subtract" => Zoom(1. / 1.2),
+                "0" => Actual,
+                "2" => Fit,
+                "g" if self.view.is_some() => {
+                    self.page_input.update(cx, |input, cx| {
+                        input.focus(w, cx);
+                        input.select_all(w, cx);
+                    });
+                    return;
+                }
+                _ => return,
+            }
+        } else {
+            let Some(v) = &mut self.view else { return };
+            match key {
+                "pageup" | "left" => Previous,
+                "pagedown" | "right" => Next,
+                "up" | "down" | "home" | "end" | "space" => {
+                    let y = match key {
+                        "up" => v.y - 48.,
+                        "down" => v.y + 48.,
+                        "home" => 0.,
+                        "end" => v.max_y(),
+                        _ => v.y + v.height * if k.modifiers.shift { -0.88 } else { 0.88 },
+                    };
+                    v.scroll_to(v.x, y);
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            }
+        };
+        self.command(action, w, cx);
+        cx.stop_propagation();
+    }
+
+    pub(super) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let x = num(event.position.x) - self.left();
+        let y = num(event.position.y) - TOP;
+        let Some(v) = &mut self.view else { return };
+        let delta = event.delta.pixel_delta(px(30.));
+        let (dx, dy) = (num(delta.x), num(delta.y));
+        if x < 0. && self.sidebar {
+            *self.directory.scroll_mut() -= dy;
+        } else if event.modifiers.control {
+            let f = (dy * 0.002).clamp(-0.7, 0.7).exp();
+            v.zoom_by(f, x, y);
+        } else if event.modifiers.shift && dx == 0. {
+            v.scroll_to(v.x - dy, v.y);
+        } else {
+            v.scroll_to(v.x - dx, v.y - dy);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.focus, cx);
+        let x = num(event.position.x) - self.left();
+        let y = num(event.position.y) - TOP;
+        let Some(v) = &mut self.view else { return };
+        let target = if self.sidebar && x < 0. {
+            (y >= HEADER && x >= -BAR_HIT).then_some(ScrollTarget::Directory)
+        } else if x >= v.width - BAR_HIT && v.max_y() > 0. {
+            Some(ScrollTarget::Vertical)
+        } else if y >= v.height - BAR_HIT {
+            Some(ScrollTarget::Horizontal)
+        } else {
+            None
+        };
+        if event.button == MouseButton::Middle {
+            self.gesture = Some(Gesture::Pan(event.position));
+        } else if let Some(target) = target
+            && let Some(bar) = target.bar(v, &self.directory)
+        {
+            let offset = bar.grab(target.cursor(x, y));
+            self.gesture = Some(Gesture::Bar { target, offset });
+            self.move_to(event.position);
+        } else if x < 0. && self.sidebar {
+            if y < HEADER || self.directory.tab == Tab::Outline {
+                return;
+            }
+            let page = ((y - HEADER + self.directory.y()) / ROW) as usize;
+            if page < v.count() {
+                v.jump(page);
+                self.current = usize::MAX;
+            }
+        } else {
+            let hit = v.hit(x, y, self.dpi, false);
+            self.reset_selection();
+            self.gesture = hit.map(Gesture::Selecting);
+        }
+        cx.notify();
+    }
+
+    fn move_to(&mut self, point: Point<Pixels>) {
+        let (x, y) = (num(point.x) - self.left(), num(point.y) - TOP);
+        let Some(v) = &mut self.view else { return };
+        match self.gesture {
+            Some(Gesture::Selecting(anchor)) => {
+                if y < 0. || y > v.height {
+                    v.scroll_to(v.x, v.y + (y - y.clamp(0., v.height)).clamp(-48., 48.));
+                }
+                if let Some(head) = v.hit(x, y, self.dpi, true) {
+                    let d = Drag { anchor, head };
+                    if self.drag != Some(d) && (anchor != head || self.drag.is_some()) {
+                        self.drag = Some(d);
+                        self.revision += 1;
+                        self.copy_when_ready = false;
+                        self.copied = false;
+                    }
+                }
+            }
+            Some(Gesture::Pan(old)) => {
+                v.scroll_to(v.x + num(old.x - point.x), v.y + num(old.y - point.y));
+                self.gesture = Some(Gesture::Pan(point));
+            }
+            Some(Gesture::Bar { target, offset }) => {
+                if let Some(bar) = target.bar(v, &self.directory) {
+                    let scroll = bar.scroll_at(target.cursor(x, y), offset);
+                    match target {
+                        ScrollTarget::Directory => *self.directory.scroll_mut() = scroll,
+                        ScrollTarget::Vertical => v.scroll_to(v.x, scroll),
+                        ScrollTarget::Horizontal => v.scroll_to(scroll, v.y),
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn motion(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.gesture.is_some() {
+            if event.pressed_button.is_none() {
+                self.gesture = None;
+            } else {
+                self.move_to(event.position);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() {
+            self.move_to(event.position);
+            self.gesture = None;
+            cx.notify();
+        }
+    }
+}

@@ -1,0 +1,291 @@
+//! A single foreground session. The watch slot coalesces wheel/drag bursts.
+//! Only one unit of work can be in PDFium at any time.
+pub mod history;
+
+use anyhow::Result;
+use reader_core::{
+    Bookmark, Destination, Drag, PageBitmap, PageOffset, PageSize, RenderSpec, Selection,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub struct OpenFile {
+    pub path: PathBuf,
+    pub password: Option<String>,
+}
+
+pub struct Document {
+    pub count: usize,
+    pub first: Vec<PageSize>,
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    Password,
+    Failed(String),
+}
+
+/// Implementations and their handles never leave the document thread.
+pub trait DocumentEngine {
+    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<Document, OpenError>;
+    fn measure(&self, first: usize, count: usize) -> Result<Vec<PageSize>>;
+    fn bookmarks(&self) -> Result<Vec<Bookmark>>;
+    fn locate(&self, target: Destination) -> Result<PageOffset>;
+    fn render(&self, spec: RenderSpec) -> Result<PageBitmap>;
+    fn select(&self, drag: Drag) -> Result<Selection>;
+    fn close(&mut self);
+}
+
+#[derive(Default, Clone)]
+pub struct Intent {
+    pub session: u64,
+    pub open: Option<Arc<OpenFile>>,
+    pub bookmarks: bool,
+    pub locate: Option<(u64, Destination)>,
+    /// Ordered visible pages, thumbnails, then at most two neighbours.
+    pub missing: Vec<RenderSpec>,
+    pub drag: Option<(u64, Drag)>,
+}
+
+pub enum Event {
+    Opened(Result<Document, OpenError>),
+    Bookmarks(Result<Vec<Bookmark>>),
+    Located(u64, Result<PageOffset>),
+    Measured(usize, Result<Vec<PageSize>>),
+    Rendered(RenderSpec, Result<PageBitmap>),
+    Selected(u64, Result<Selection>),
+    Closed,
+    Unavailable(String),
+}
+
+enum Job {
+    Open(Arc<OpenFile>),
+    Bookmarks,
+    Locate(u64, Destination),
+    Measure(usize, usize),
+    Render(RenderSpec),
+    Select(u64, Drag),
+    Close,
+}
+
+type Call = (Job, oneshot::Sender<Event>);
+pub struct Worker(mpsc::Receiver<Call>);
+
+impl Worker {
+    pub fn run(mut self, engine: &mut impl DocumentEngine) {
+        while let Some((job, reply)) = self.0.blocking_recv() {
+            let event = match job {
+                Job::Open(file) => {
+                    engine.close();
+                    Event::Opened(engine.open(&file.path, file.password.as_deref()))
+                }
+                Job::Close => {
+                    engine.close();
+                    Event::Closed
+                }
+                Job::Measure(first, n) => Event::Measured(first, engine.measure(first, n)),
+                Job::Bookmarks => Event::Bookmarks(engine.bookmarks()),
+                Job::Locate(id, target) => Event::Located(id, engine.locate(target)),
+                Job::Render(spec) => Event::Rendered(spec, engine.render(spec)),
+                Job::Select(rev, drag) => Event::Selected(rev, engine.select(drag)),
+            };
+            if reply.send(event).is_err() {
+                break;
+            }
+        }
+        engine.close();
+    }
+}
+
+#[derive(Default)]
+struct Planner {
+    session: u64,
+    sent: Vec<RenderSpec>,
+    revision: u64,
+    bookmarks_sent: bool,
+    navigation: u64,
+    measured: usize,
+    count: usize,
+}
+
+impl Planner {
+    fn next(&mut self, request: &Intent) -> Option<Job> {
+        if self.session != request.session {
+            *self = Self {
+                session: request.session,
+                ..Self::default()
+            };
+            return Some(request.open.clone().map_or(Job::Close, Job::Open));
+        }
+        if self.count == 0 {
+            return None;
+        }
+        if let Some((id, target)) = request.locate
+            && self.navigation != id
+        {
+            self.navigation = id;
+            return Some(Job::Locate(id, target));
+        }
+        if let Some((rev, drag)) = request.drag
+            && self.revision != rev
+        {
+            self.revision = rev;
+            return Some(Job::Select(rev, drag));
+        }
+        if request.bookmarks && !self.bookmarks_sent {
+            self.bookmarks_sent = true;
+            return Some(Job::Bookmarks);
+        }
+        // Suppress results that have been sent but are not yet consumed by the window.
+        self.sent.retain(|key| request.missing.contains(key));
+        if let Some(&spec) = request
+            .missing
+            .iter()
+            .find(|spec| !self.sent.contains(spec))
+        {
+            self.sent.push(spec);
+            return Some(Job::Render(spec));
+        }
+        if self.measured < self.count {
+            let n = (self.count - self.measured).min(128);
+            let first = self.measured;
+            self.measured += n;
+            return Some(Job::Measure(first, n));
+        }
+        None
+    }
+}
+
+pub type Updates = mpsc::Receiver<(u64, Event)>;
+pub type Commands = watch::Sender<Intent>;
+
+pub fn start(
+    run: impl FnOnce(Worker) -> Result<()> + Send + 'static,
+) -> (Commands, Updates, thread::JoinHandle<()>) {
+    let (commands, mut latest) = watch::channel(Intent::default());
+    let (events, updates) = mpsc::channel(2);
+    let (calls, queue) = mpsc::channel::<Call>(1);
+    let report = events.clone();
+    let worker = thread::Builder::new()
+        .name("pdfium".into())
+        .spawn(move || {
+            if let Err(err) = run(Worker(queue)) {
+                let _ = report.blocking_send((0, Event::Unavailable(err.to_string())));
+            }
+        })
+        .expect("start PDFium");
+    let runtime = thread::Builder::new()
+        .name("reader".into())
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let mut planner = Planner::default();
+                    loop {
+                        let next = planner.next(&latest.borrow_and_update());
+                        let Some(job) = next else {
+                            tokio::select! {
+                                changed = latest.changed() => if changed.is_err() { break; },
+                                _ = events.closed() => break,
+                                _ = calls.closed() => break,
+                            }
+                            continue;
+                        };
+                        let (reply, result) = oneshot::channel();
+                        if calls.send((job, reply)).await.is_err() {
+                            break;
+                        }
+                        let Ok(event) = result.await else { break };
+                        if let Event::Opened(Ok(doc)) = &event {
+                            planner.measured = doc.first.len();
+                            planner.count = doc.count;
+                        }
+                        let current = {
+                            let live = latest.borrow();
+                            live.session == planner.session
+                                && match &event {
+                                    Event::Selected(rev, _) => {
+                                        live.drag.is_some_and(|(id, _)| id == *rev)
+                                    }
+                                    Event::Rendered(key, _) => live.missing.contains(key),
+                                    _ => true,
+                                }
+                        };
+                        if current && events.send((planner.session, event)).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            let _ = worker.join();
+        })
+        .expect("start scheduler");
+    (commands, updates, runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmarks_are_lazy_and_requested_once_per_document() {
+        let mut planner = Planner {
+            count: 4,
+            measured: 4,
+            ..Planner::default()
+        };
+        let mut intent = Intent::default();
+        assert!(planner.next(&intent).is_none());
+        intent.bookmarks = true;
+        assert!(matches!(planner.next(&intent), Some(Job::Bookmarks)));
+        assert!(planner.next(&intent).is_none());
+        let dest = Destination {
+            page: 1,
+            left: None,
+            top: Some(123.),
+        };
+        intent.locate = Some((1, dest));
+        assert!(matches!(planner.next(&intent), Some(Job::Locate(1, _))));
+        assert!(planner.next(&intent).is_none());
+        intent.session += 1;
+        intent.open = Some(Arc::new(OpenFile {
+            path: "next.pdf".into(),
+            password: None,
+        }));
+        intent.locate = None;
+        assert!(matches!(planner.next(&intent), Some(Job::Open(_))));
+        planner.count = 8;
+        assert!(matches!(planner.next(&intent), Some(Job::Bookmarks)));
+    }
+
+    #[test]
+    fn newest_viewport_supersedes_prefetch_and_close_invalidates_results() {
+        let key = |page| RenderSpec {
+            page,
+            w: 100,
+            h: 120,
+            thumbnail: false,
+        };
+        let mut p = Planner {
+            count: 500,
+            measured: 10,
+            ..Planner::default()
+        };
+        let mut req = Intent {
+            missing: vec![key(0), key(1)],
+            ..Intent::default()
+        };
+        assert!(matches!(p.next(&req), Some(Job::Render(s)) if s==key(0)));
+        req.missing = vec![key(120), key(119)];
+        assert!(matches!(p.next(&req), Some(Job::Render(s)) if s==key(120)));
+        assert!(matches!(p.next(&req), Some(Job::Render(s)) if s==key(119)));
+        assert!(matches!(p.next(&req), Some(Job::Measure(10, 128))));
+        req.session += 1;
+        assert!(matches!(p.next(&req), Some(Job::Close)));
+        assert!(p.next(&req).is_none());
+    }
+}

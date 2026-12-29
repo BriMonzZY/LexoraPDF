@@ -1,0 +1,301 @@
+use super::*;
+use gpui_kit::component::tooltip::Tooltip;
+use reader_core::Bookmark;
+
+pub(super) const HEADER: f64 = 44.;
+const TREE_ROW: f64 = 34.;
+const INSET: f64 = 6.;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Tab {
+    #[default]
+    Thumbnails,
+    Outline,
+}
+
+#[derive(Default)]
+pub(super) struct Directory {
+    pub tab: Tab,
+    thumbnails_y: f64,
+    outline_y: f64,
+    tree: Option<Outline>,
+    error: Option<String>,
+}
+
+impl Directory {
+    pub fn width(&self) -> f64 {
+        match self.tab {
+            Tab::Thumbnails => 158.,
+            Tab::Outline => 254.,
+        }
+    }
+
+    pub fn needs_bookmarks(&self) -> bool {
+        self.tab == Tab::Outline && self.tree.is_none() && self.error.is_none()
+    }
+
+    pub fn loaded(&mut self, result: Result<Vec<Bookmark>>, v: &Layout) {
+        match result {
+            Ok(entries) => {
+                #[cfg(feature = "ui-test")]
+                eprintln!("bookmarks={}", entries.len());
+                self.tree = Some(Outline::new(entries));
+                self.follow_tree(v.current(), v.height - HEADER);
+            }
+            Err(message) => self.error = Some(message.to_string()),
+        }
+    }
+
+    pub fn y(&self) -> f64 {
+        match self.tab {
+            Tab::Thumbnails => self.thumbnails_y,
+            Tab::Outline => self.outline_y,
+        }
+    }
+
+    pub fn scroll_mut(&mut self) -> &mut f64 {
+        match self.tab {
+            Tab::Thumbnails => &mut self.thumbnails_y,
+            Tab::Outline => &mut self.outline_y,
+        }
+    }
+
+    fn content(&self, v: &Layout) -> f64 {
+        match self.tab {
+            Tab::Thumbnails => v.count() as f64 * ROW,
+            Tab::Outline => self.tree.as_ref().map_or(0., |tree| {
+                tree.visible().len() as f64 * TREE_ROW + 2. * INSET
+            }),
+        }
+    }
+
+    pub fn bar(&self, v: &Layout) -> Option<Scrollbar> {
+        Scrollbar::new(v.height - HEADER, self.content(v), self.y())
+    }
+
+    pub fn clamp_scroll(&mut self, v: &Layout) {
+        let max = (self.content(v) - (v.height - HEADER)).max(0.);
+        *self.scroll_mut() = self.y().clamp(0., max);
+    }
+
+    pub fn follow(&mut self, current: usize, height: f64) {
+        let viewport = height - HEADER;
+        let start = current as f64 * ROW;
+        self.thumbnails_y = self
+            .thumbnails_y
+            .clamp((start + ROW - viewport.max(ROW)).max(0.), start);
+        self.follow_tree(current, viewport);
+    }
+
+    fn follow_tree(&mut self, current: usize, viewport: f64) {
+        if let Some(tree) = &mut self.tree {
+            tree.follow(current);
+            if let Some(id) = tree.selected()
+                && let Ok(index) = tree.visible().binary_search(&id)
+            {
+                let top = INSET + index as f64 * TREE_ROW;
+                self.outline_y = self
+                    .outline_y
+                    .clamp((top + TREE_ROW - viewport.max(TREE_ROW)).max(0.), top);
+            }
+        }
+    }
+}
+
+impl Reader {
+    fn directory_header(&self, cx: &Context<Self>) -> Div {
+        let tab = |which, id: &'static str, glyph, title: &'static str| {
+            let active = self.directory.tab == which;
+            row()
+                .id(id)
+                .flex_1()
+                .h_full()
+                .justify_center()
+                .rounded(p(5.))
+                .gap(p(4.))
+                .text_size(p(12.))
+                .text_color(rgb(MUTED))
+                .cursor_pointer()
+                .when(active, |d| {
+                    d.bg(rgb(0xffffff))
+                        .text_color(rgb(BLUE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow_sm()
+                })
+                .when(!active, |d| {
+                    d.hover(|s| s.bg(rgb(0xe0e9f4)).text_color(rgb(INK)))
+                })
+                .child(icon(glyph, 14.))
+                .child(title)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.directory.tab = which;
+                    #[cfg(feature = "ui-test")]
+                    eprintln!("tab={id}");
+                    cx.notify();
+                }))
+        };
+        row()
+            .w_full()
+            .h(p(HEADER))
+            .px(p(7.))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .w_full()
+                    .h(p(30.))
+                    .p(p(2.))
+                    .rounded(p(7.))
+                    .bg(rgb(0xeaf0f6))
+                    .child(tab(Tab::Thumbnails, "thumbnails", "layout-grid", "缩略图"))
+                    .child(tab(Tab::Outline, "outline", "list-tree", "目录树")),
+            )
+    }
+
+    pub(super) fn directory_panel(&self, v: &Layout, cx: &Context<Self>) -> Div {
+        let list = div()
+            .relative()
+            .w_full()
+            .h(p(v.height - HEADER))
+            .overflow_hidden();
+        let list = match self.directory.tab {
+            Tab::Thumbnails => self.thumbnails(v, list),
+            Tab::Outline => self.outline_list(v, list, cx),
+        };
+        column()
+            .flex_shrink_0()
+            .w(p(self.directory.width()))
+            .h_full()
+            .bg(rgb(PAPER))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(self.directory_header(cx))
+            .child(list.children(self.scrollbar(v, ScrollTarget::Directory)))
+    }
+
+    fn outline_list(&self, v: &Layout, mut list: Div, cx: &Context<Self>) -> Div {
+        let d = &self.directory;
+        let Some(tree) = d.tree.as_ref().filter(|t| !t.visible().is_empty()) else {
+            let msg = d.error.as_deref().unwrap_or(if d.tree.is_none() {
+                "正在读取书签…"
+            } else {
+                "此 PDF 没有书签"
+            });
+            return list.child(
+                column()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap(p(10.))
+                    .text_size(p(13.))
+                    .text_color(rgb(MUTED))
+                    .child(icon("book-open", 27.))
+                    .child(msg.to_owned()),
+            );
+        };
+        // Only materialise visible rows. The tab bar and scrollbar stay fixed.
+        let start = ((d.outline_y - INSET) / TREE_ROW).floor() as usize;
+        let count = ((v.height - HEADER) / TREE_ROW).ceil() as usize + 1;
+        for (index, &id) in tree.visible().iter().enumerate().skip(start).take(count) {
+            let top = INSET + index as f64 * TREE_ROW - d.outline_y;
+            list = list.child(self.outline_row(tree, id, cx).absolute().top(p(top)));
+        }
+        list
+    }
+
+    fn outline_row(&self, tree: &Outline, id: usize, cx: &Context<Self>) -> Div {
+        let entry = tree.entry(id);
+        let open = tree.branch(id);
+        let selected = tree.selected() == Some(id);
+        let enabled = entry.target.is_some() || open.is_some();
+        let indent = 4. + entry.depth.min(7) as f64 * 15.;
+        // Leave short, fully visible labels unobscured on hover.
+        let title: SharedString = entry.title.clone().into();
+        let page_digits = entry.target.map_or(0, |t| (t.page + 1).ilog10() + 1);
+        let space =
+            self.directory.width() - INSET - BAR_HIT - indent - 24. - 14. - 8. * page_digits as f64;
+        let may_clip = title.chars().count() as f64 * 14. > space;
+        let marker = row()
+            .id(("branch", id))
+            .justify_center()
+            .flex_shrink_0()
+            .size(p(24.))
+            .rounded(p(5.))
+            .text_color(rgb(if selected { BLUE } else { MUTED }));
+        let marker = if let Some(expanded) = open {
+            marker
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0xdce9f7)))
+                .child(icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    15.,
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| s.activate_bookmark(id, true, cx)))
+        } else {
+            marker.child(icon("bookmark", 13.)).when(enabled, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| s.activate_bookmark(id, false, cx)))
+            })
+        };
+        let label = row()
+            .id(("bookmark", id))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(p(6.))
+            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .when_some(entry.target, |d, dest| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(p(12.))
+                        .text_color(rgb(if selected { BLUE } else { MUTED }))
+                        .child((dest.page + 1).to_string()),
+                )
+            })
+            .when(may_clip, |d| {
+                d.tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+            })
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| s.activate_bookmark(id, false, cx)))
+            });
+        row()
+            .left(p(INSET))
+            .right(p(BAR_HIT))
+            .pl(p(indent))
+            .pr(p(8.))
+            .h(p(TREE_ROW - 1.))
+            .rounded(p(5.))
+            .text_size(p(13.))
+            .when(entry.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(!enabled, |d| d.text_color(rgb(MUTED)))
+            .when(selected, |d| d.bg(rgb(0xe1effe)).text_color(rgb(BLUE)))
+            .when(!selected && enabled, |d| d.hover(|s| s.bg(rgb(0xeaf2fa))))
+            .child(marker)
+            .child(label)
+    }
+
+    fn activate_bookmark(&mut self, id: usize, arrow: bool, cx: &mut Context<Self>) {
+        let (Some(tree), Some(v)) = (&mut self.directory.tree, &mut self.view) else {
+            return;
+        };
+        if !arrow && let Some(target) = tree.entry(id).target {
+            tree.select(id);
+            v.jump_bookmark(target);
+            #[cfg(feature = "ui-test")]
+            eprintln!("bookmark={id} target={}", target.page + 1);
+        } else {
+            tree.toggle(id);
+            #[cfg(feature = "ui-test")]
+            eprintln!("toggle={id} rows={}", tree.visible().len());
+        }
+        cx.notify();
+    }
+}

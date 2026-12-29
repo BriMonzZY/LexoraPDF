@@ -1,0 +1,415 @@
+"""Drive a GPUI/D3D window built with ui-test. No global input injection."""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+import psutil
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "target"
+EXE = TARGET / "debug" / "pdf-reader.exe"
+FIXTURE = ROOT / "tests" / "fixtures" / "reader.pdf"
+BOOKMARKS = FIXTURE.with_name("bookmarks.pdf")
+
+
+def run(name, doc, commands, *, user_dir=TARGET / "smoke-user", expect_pdf=True):
+    env = dict(
+        os.environ,
+        GPUI_KIT_DRIVER="stdin",
+        GPUI_KIT_DRIVER_SIZE="1140x800",
+        LOCALAPPDATA=str(user_dir),
+    )
+    script = ["wait 850", "windows", *commands, "wait 200", "quit"]
+    log = TARGET / (name + ".log")
+    with (
+        log.with_suffix(".jsonl").open("w+b") as output,
+        log.open("wb") as err,
+        subprocess.Popen(
+            [str(EXE)] + ([str(doc)] if doc else []),
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=output,
+            stderr=err,
+            env=env,
+        ) as proc,
+    ):
+        task = psutil.Process(proc.pid)
+        proc.stdin.write(("\n".join(script) + "\n").encode())
+        proc.stdin.close()
+        peak = 0
+        deadline = time.monotonic() + 50
+        while proc.poll() is None:
+            try:
+                peak = max(peak, task.memory_info().peak_wset)
+            except psutil.NoSuchProcess:
+                break
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise TimeoutError(name)
+            time.sleep(0.04)
+        output.seek(0)
+        replies = [json.loads(row) for row in output if row.strip()]
+        assert proc.wait() == 0, log.read_text(encoding="utf8")[-1200:]
+        assert len(replies) == len(script), (len(replies), len(script))
+        assert all(r["ok"] for r in replies), [r for r in replies if not r["ok"]]
+    trace = log.read_text(encoding="utf8")
+    if not expect_pdf:
+        assert "first_bitmap_ms=" not in trace
+        return trace
+    assert "first_bitmap_ms=" in trace, trace[-700:]
+    results = [int(x) for x in re.findall(r"peak=(\d+)", trace)]
+    drops = [int(x) for x in re.findall(r"released=(\d+)", trace)]
+    assert max(results) <= 128 * 1024**2
+    print(
+        f"{name}   first bitmap {re.search(r'first_bitmap_ms=([0-9]+)', trace)[1]} ms   "
+        f"bitmap cache peak {max(results) / 1024**2:.2f} MiB   "
+        f"process peak {peak / 1024**2:.2f} MiB   released {max(drops)} images"
+    )
+    return trace
+
+
+def smoke():
+    trace = run(
+        "interaction",
+        FIXTURE,
+        [
+            "drag 310 371 to 398 403 duration=220",
+            "wait 350",
+            "screenshot target/selection.png",
+            # Keep Ctrl down across the wheel event in the in-process driver.
+            "down 410 370 right mods=ctrl",
+            "scroll 410 370 0 90",
+            "up 410 370 right",
+            "wait 400",
+            "screenshot target/wheel.png",
+            "key ctrl-0",
+            "key home",
+            "wait 250",
+            "key escape",
+            "click 654 58",
+            "wait 180",
+            "drag 355 337 to 492 379 duration=160",
+            "wait 250",
+            "screenshot target/chinese.png",
+            "click 962 58",
+            "wait 300",
+            "screenshot target/zoom.png",
+            "scroll 700 490 0 -460",
+            "wait 250",
+            "screenshot target/scroll.png",
+            "key ctrl-g",
+            "wait 150",
+            "type 3",
+            "key enter",
+            "wait 220",
+            "click 1031 58",
+            "wait 250",
+            "click 112 58",
+            "resize 750 560",
+            "wait 400",
+            "screenshot target/narrow.png",
+            "key ctrl-w",
+            "wait 200",
+            "screenshot target/welcome.png",
+        ],
+    )
+    assert "selected=53 rects=2" in trace and "selected=20 rects=2" in trace
+    widths = [int(x) for x in re.findall(r"page=1 width=(\d+)", trace)]
+    assert any(1.18 < w / widths[0] < 1.21 for w in widths)
+    assert "page=4 " in trace
+
+
+def history():
+    # Every process shares an isolated profile, never the user's history.
+    with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        profile = Path(tmp)
+        database = profile / "PDFReader" / "history.sqlite3"
+
+        def records():
+            with closing(sqlite3.connect(database)) as db:
+                return [
+                    Path(path)
+                    for (path,) in db.execute(
+                        "SELECT path FROM recent_files ORDER BY id DESC"
+                    )
+                ]
+
+        def start(name, source, steps, expect_pdf=True):
+            return run(
+                "history-" + name,
+                source,
+                steps,
+                user_dir=profile,
+                expect_pdf=expect_pdf,
+            )
+
+        chinese = profile / "阅读 笔记.pdf"
+        chinese.write_bytes(FIXTURE.read_bytes())
+        originals = {
+            p: (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in [FIXTURE, BOOKMARKS, chinese]
+        }
+        start("first", FIXTURE, [])
+        start("second", BOOKMARKS, [])
+        start("third", chinese, [])
+        start("invalid", ROOT / "Cargo.toml", [], False)
+        assert records() == [chinese, BOOKMARKS, FIXTURE]
+        # Open a history item from the welcome screen, remove the middle
+        # entry while reading, cancel a bulk clear, and restart the app.
+        trace = start(
+            "remove",
+            None,
+            [
+                "click 132 58",
+                "wait 350",
+                "screenshot target/history-start.png",
+                "click 340 336",
+                "wait 650",
+                "click 283 58",
+                "wait 300",
+                "screenshot target/history-list.png",
+                "click 889 336",
+                "wait 300",
+                "screenshot target/history-one-removed.png",
+                "click 828 208",
+                "wait 200",
+                "screenshot target/history-confirm.png",
+                "key escape",
+                "wait 200",
+                "key escape",
+                "key pagedown",
+                "wait 250",
+                "resize 650 430",
+                "wait 300",
+                "key ctrl-h",
+                "wait 300",
+                "screenshot target/history-narrow.png",
+            ],
+        )
+        assert "current_page=2" in trace
+        assert records() == [BOOKMARKS, FIXTURE]
+        start(
+            "clear",
+            None,
+            [
+                "key ctrl-h",
+                "wait 300",
+                "click 828 208",
+                "wait 200",
+                "click 620 477",
+                "wait 300",
+                "screenshot target/history-empty.png",
+            ],
+            False,
+        )
+        assert records() == []
+        # Simulate old files having been moved since the last session. Only the
+        # isolated fixture database is populated, no real source is moved.
+        moved = [profile / f"已移动的文件 {i:02}.pdf" for i in range(18)]
+        with closing(sqlite3.connect(database)) as db:
+            db.executemany(
+                "INSERT INTO recent_files(path, opened_at) VALUES (?, unixepoch())",
+                [(str(p),) for p in moved],
+            )
+            db.commit()
+        trace = start(
+            "scroll",
+            FIXTURE,
+            [
+                "key ctrl-h",
+                "wait 250",
+                "scroll 455 365 0 -3000",
+                "wait 300",
+                "click 335 602",
+                "wait 250",
+                "screenshot target/history-missing.png",
+                "click 889 602",
+                "wait 250",
+                "key escape",
+                "key pagedown",
+                "wait 150",
+            ],
+        )
+        assert "current_page=2" in trace
+        assert records() == [FIXTURE, *reversed(moved[1:])]
+        for path, before in originals.items():
+            assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+        print(
+            "History persistence, reopening, deletion, cancellation, and original files OK"
+        )
+
+
+def bookmarks():
+    trace = run(
+        "bookmarks",
+        BOOKMARKS,
+        [
+            "click 130 106",  # thumbnails -> outline
+            "wait 300",
+            "click 49 185",  # expose the third level
+            "wait 150",
+            "screenshot target/outline.png",
+            "click 34 150",  # collapse, reopen, keep nested state
+            "wait 150",
+            "screenshot target/collapsed.png",
+            "click 34 150",
+            "wait 150",
+            "click 116 252",  # a specific paragraph on the first page
+            "wait 300",
+            "screenshot target/paragraph.png",
+            "click 107 286",  # direct /Dest to the second page
+            "wait 300",
+            "screenshot target/bookmark-jump.png",
+            "click 100 388",  # parent with no target
+            "wait 150",
+            "click 100 388",
+            "wait 150",
+            "click 110 422",  # named destination on a rotated page
+            "wait 250",
+            "click 115 457",
+            "wait 250",
+            "click 65 106",  # back to thumbnails
+            "wait 250",
+            "screenshot target/back-to-thumbnails.png",
+            "click 132 106",
+            "wait 250",
+            "click 110 218",  # third level should still be open
+            "wait 300",
+            "resize 690 485",
+            "wait 350",
+            "screenshot target/outline-narrow.png",
+        ],
+    )
+    assert re.findall(r"tab=(\w+)", trace) == ["outline", "thumbnails", "outline"]
+    assert re.findall(r"bookmarks=(\d+)", trace) == ["10"]
+    assert re.findall(r"toggle=(\d+) rows=(\d+)", trace) == [
+        ("1", "10"),
+        ("0", "7"),
+        ("0", "10"),
+        ("7", "8"),
+        ("7", "10"),
+    ]
+    assert re.findall(r"bookmark=(\d+) target=(\d+)", trace) == [
+        ("3", "1"),
+        ("4", "2"),
+        ("8", "3"),
+        ("9", "4"),
+        ("2", "1"),
+    ]
+    assert re.findall(r"current_page=(\d+)", trace) == ["1", "2", "3", "4", "1"]
+    assert re.findall(r"located=1 top=([\d.]+)", trace) == ["0.6465", "0.3725"]
+    trace = run(
+        "unmarked",
+        FIXTURE,
+        [
+            "click 132 106",
+            "wait 300",
+            "screenshot target/unmarked.png",
+            "click 60 106",
+            "wait 200",
+            "click 90 360",
+        ],
+    )
+    assert "bookmarks=0" in trace and "current_page=2" in trace
+
+
+def stress():
+    doc = TARGET / "长文档 600.pdf"
+    if not doc.exists() or b"/Outlines" not in doc.read_bytes():
+        subprocess.run(
+            [sys.executable, str(FIXTURE.with_name("make.py")), "--stress"], check=True
+        )
+    trace = run(
+        "stress",
+        doc,
+        [
+            *["key pagedown" for _ in range(36)],
+            "wait 400",
+            "key end",
+            "wait 400",
+            "screenshot target/last.png",
+            "key home",
+            "wait 300",
+            *["key ctrl-=" for _ in range(9)],
+            "wait 450",
+            "screenshot target/large.png",
+            *["key ctrl--" for _ in range(10)],
+            "wait 300",
+            "key ctrl-0",
+            "wait 250",
+            *["scroll 510 400 0 -1100" for _ in range(32)],
+            "wait 500",
+            "screenshot target/after.png",
+        ],
+    )
+    assert re.search(r"page=600 width=\d{3,4} ", trace)
+    assert max(int(x) for x in re.findall(r"released=(\d+)", trace)) > 0
+
+    # Drag across the divider, click the track, and wheel back one row.
+    # Only clicking a thumbnail should change the current document page.
+    trace = run(
+        "directory",
+        doc,
+        [
+            "drag 162 147 to 210 755 duration=350",
+            "wait 350",
+            "screenshot target/directory-end.png",
+            "click 162 449",
+            "wait 300",
+            "screenshot target/directory.png",
+            "scroll 90 440 0 -158",
+            "wait 300",
+            "click 90 440",
+            "wait 400",
+            "screenshot target/directory-jump.png",
+        ],
+    )
+    assert "page=600 width=" in trace
+    assert re.findall(r"current_page=(\d+)", trace) == ["1", "301"]
+
+    trace = run(
+        "long-outline",
+        doc,
+        [
+            "click 130 106",
+            "wait 400",
+            "drag 258 147 to 320 762 duration=350",
+            "wait 250",
+            "click 60 106",
+            "wait 250",
+            "click 130 106",
+            "wait 250",
+            "screenshot target/outline-end.png",
+            "scroll 115 460 0 34",
+            "wait 200",
+            "click 115 747",
+            "wait 500",
+            "screenshot target/outline-599.png",
+        ],
+    )
+    assert re.findall(r"bookmarks=(\d+)", trace) == ["600"]
+    assert "bookmark=598 target=599" in trace
+    assert re.findall(r"current_page=(\d+)", trace) == ["1", "599"]
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exe", type=Path, default=EXE, help="reader built with ui-test")
+    suite = ap.add_mutually_exclusive_group()
+    suite.add_argument("--stress", action="store_const", const=stress, dest="suite")
+    suite.add_argument(
+        "--bookmarks", action="store_const", const=bookmarks, dest="suite"
+    )
+    suite.add_argument("--history", action="store_const", const=history, dest="suite")
+    args = ap.parse_args()
+    EXE = args.exe.resolve()
+    (args.suite or smoke)()

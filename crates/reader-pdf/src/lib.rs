@@ -1,0 +1,235 @@
+//! The entire lifetime of the PDFium library, document and borrowed page
+//! handles is nested within run(). Only owned data leave it.
+mod bookmarks;
+
+use anyhow::{Context, Result, ensure};
+use pdfium_render::prelude::*;
+use reader_app::{Document, DocumentEngine, OpenError, Worker};
+use reader_core::{
+    Bookmark, Destination, Drag, Highlight, Hit, PageBitmap, PageOffset, PageSize, RenderSpec,
+    Selection,
+};
+use std::path::Path;
+
+pub fn run(worker: Worker) -> Result<()> {
+    let path = std::env::current_exe()?.with_file_name("pdfium.dll");
+    let pdfium = load(&path)?;
+    worker.run(&mut Engine {
+        pdfium: &pdfium,
+        doc: None,
+    });
+    Ok(())
+}
+
+fn load(path: &Path) -> Result<Pdfium> {
+    ensure!(path.is_absolute(), "PDFium 需要绝对路径");
+    let bindings = Pdfium::bind_to_library(path)
+        .context("无法加载 PDFium。请将配套的 x64 pdfium.dll 放在程序同一目录后重启。")?;
+    Ok(Pdfium::new(bindings))
+}
+
+struct Engine<'a> {
+    pdfium: &'a Pdfium,
+    doc: Option<PdfDocument<'a>>,
+}
+
+impl<'a> Engine<'a> {
+    fn doc(&self) -> Result<&PdfDocument<'a>> {
+        self.doc.as_ref().context("未打开文档")
+    }
+}
+
+fn config(spec: RenderSpec) -> PdfRenderConfig {
+    // GPUI consumes BGRA directly. Disable the default R/B swap.
+    PdfRenderConfig::new()
+        .set_fixed_size(spec.w as i32, spec.h as i32)
+        .set_format(PdfBitmapFormat::BGRA)
+        .set_reverse_byte_order(false)
+}
+
+impl DocumentEngine for Engine<'_> {
+    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<Document, OpenError> {
+        let doc = self
+            .pdfium
+            .load_pdf_from_file(path, password)
+            .map_err(|e| match e {
+                PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError) => {
+                    OpenError::Password
+                }
+                PdfiumError::IoError(_) => {
+                    OpenError::Failed("无法读取文件，请检查路径和访问权限。".into())
+                }
+                _ => OpenError::Failed("无法打开文档，请确认它是完整、有效的 PDF。".into()),
+            })?;
+        let count = doc.pages().len();
+        if !(1..=1_000_000).contains(&count) {
+            return Err(OpenError::Failed("页数无效或超过限制。".into()));
+        }
+        self.doc = Some(doc);
+        let count = count as usize;
+        let first = self.measure(0, count.min(24)).map_err(|e| {
+            self.close();
+            OpenError::Failed(e.to_string())
+        })?;
+        Ok(Document { count, first })
+    }
+
+    fn close(&mut self) {
+        self.doc = None;
+    }
+
+    fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        bookmarks::read(self.doc()?)
+    }
+
+    fn locate(&self, target: Destination) -> Result<PageOffset> {
+        bookmarks::locate(self.doc()?, target)
+    }
+
+    fn measure(&self, first: usize, count: usize) -> Result<Vec<PageSize>> {
+        let pages = self.doc()?.pages();
+        (first..first + count)
+            .map(|i| {
+                let rect = pages.page_size(i as i32).context("无法读取页面尺寸")?;
+                PageSize::checked(rect.width().value as f64, rect.height().value as f64)
+                    .context("页面尺寸无效")
+            })
+            .collect()
+    }
+
+    fn render(&self, spec: RenderSpec) -> Result<PageBitmap> {
+        let bytes = spec.bytes().context("页面像素数超过上限")?;
+        let page = self.doc()?.pages().get(spec.page as i32)?;
+        let bitmap = page.render_with_config(&config(spec))?;
+        let bgra = bitmap.as_raw_bytes();
+        ensure!(
+            bitmap.width() == spec.w as i32
+                && bitmap.height() == spec.h as i32
+                && bgra.len() == bytes,
+            "PDF 位图大小或行跨度异常"
+        );
+        let has_text = spec.thumbnail || page.text().is_ok_and(|t| !t.is_empty());
+        Ok(PageBitmap {
+            spec,
+            bgra,
+            has_text,
+        })
+    }
+
+    fn select(&self, drag: Drag) -> Result<Selection> {
+        let mut selection = Selection::default();
+        let (a, b) = (drag.anchor, drag.head);
+        let lo = a.spec.page.min(b.spec.page);
+        let hi = a.spec.page.max(b.spec.page);
+        ensure!(hi - lo < 64, "一次最多选择 64 页文字");
+        for index in lo..=hi {
+            let page = self.doc()?.pages().get(index as i32)?;
+            let text = page.text()?;
+            if text.is_empty() {
+                continue;
+            }
+            let chars = text.chars();
+            let locate = |hit: Hit, end: bool| -> Result<Option<usize>> {
+                let (x, y) = page.pixels_to_points(
+                    (hit.u * hit.spec.w as f64).round() as i32,
+                    (hit.v * hit.spec.h as f64).round() as i32,
+                    &config(hit.spec),
+                )?;
+                // Starting on white space should not select a distant word.
+                let tolerance = if end { (18., 24.) } else { (3., 3.) };
+                let mut ch = chars.get_char_near_point(
+                    x,
+                    PdfPoints::new(tolerance.0),
+                    y,
+                    PdfPoints::new(tolerance.1),
+                );
+                // Let a drag finish in the margin following a line. A blank
+                // starting point must still miss, even when the end is text.
+                if end && ch.is_none() {
+                    let extent = page.width().value.max(page.height().value);
+                    ch = chars.get_char_near_point(
+                        x,
+                        PdfPoints::new(extent),
+                        y,
+                        PdfPoints::new(24.),
+                    );
+                }
+                Ok(ch.map(|c| c.index()))
+            };
+            let last = text.len() as usize - 1;
+            let mut start = 0;
+            let mut end = last;
+            if index == a.spec.page {
+                let Some(i) = locate(a, false)? else {
+                    return Ok(Selection::default());
+                };
+                if a.spec.page > b.spec.page {
+                    end = i;
+                } else {
+                    start = i;
+                }
+            }
+            if index == b.spec.page {
+                let Some(i) = locate(b, true)? else {
+                    continue;
+                };
+                if b.spec.page < a.spec.page {
+                    start = i;
+                } else {
+                    end = i;
+                }
+            }
+            if end < start {
+                std::mem::swap(&mut start, &mut end);
+            }
+            if !selection.text.is_empty() {
+                selection.text.push_str("\r\n");
+            }
+            for i in start..=end {
+                if let Some(ch) = chars.get(i)?.unicode_char()
+                    && ch != '\0'
+                {
+                    selection.text.push(ch);
+                }
+            }
+
+            let spec = if index == a.spec.page {
+                a.spec
+            } else if index == b.spec.page {
+                b.spec
+            } else {
+                RenderSpec::fit(
+                    index,
+                    page.width().value as f64 * 3.,
+                    page.height().value as f64 * 3.,
+                    reader_core::MAX_PAGE_BYTES,
+                    false,
+                )
+                .0
+            };
+            let cfg = config(spec);
+            let segments = text.segments_subset(start, end - start + 1);
+            for segment in segments.iter() {
+                let r = segment.bounds();
+                let (x1, y1) = page.points_to_pixels(r.left(), r.top(), &cfg)?;
+                let (x2, y2) = page.points_to_pixels(r.right(), r.bottom(), &cfg)?;
+                // Embedded /Rotate and CropBox are already accounted for by PDFium.
+                let u = |x: i32| (x as f64 / spec.w as f64).clamp(0., 1.);
+                let v = |y: i32| (y as f64 / spec.h as f64).clamp(0., 1.);
+                if x1 != x2 && y1 != y2 {
+                    selection.boxes.push(Highlight {
+                        page: index,
+                        left: u(x1.min(x2)),
+                        top: v(y1.min(y2)),
+                        right: u(x1.max(x2)),
+                        bottom: v(y1.max(y2)),
+                    });
+                }
+            }
+        }
+        Ok(selection)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,64 @@
+# Windows PDF 阅读器
+
+Rust 原生桌面应用，支持离线阅读、历史记录、PDF 书签导航、连续滚动、缩放、文字选择和复制。当前交付对应 [架构规划](ARCHITECTURE.md) 第一阶段，提前实现了第二阶段的文字选择。无需配置 API Key，应用只读打开原文件。
+
+![展开三级书签并点击双栏阅读，正文跳到第二页](docs/phase1/bookmark-jump.png)
+
+## 直接运行
+
+在本次工作区双击 [pdf-reader.exe](dist/PDFReader-x64/pdf-reader.exe)，或者将 [便携包](dist/PDFReader-x64.zip) 整体解压。保留程序同目录下的 `pdfium.dll`。可以用包内的 `example.pdf` 试读。需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+
+| 目的 | 操作 |
+| --- | --- |
+| 打开、关闭 | 点击“打开”、按 Ctrl + O 或将 PDF 拖入窗口。Ctrl + W 关闭文档。 |
+| 历史记录 | 点击工具栏“历史记录”或按 Ctrl + H。点击文件名重新打开，按 Esc 返回。 |
+| 删除记录 | 点击对应行右侧的垃圾桶可直接删除单条。“清空记录”需要再确认，按 Esc 可取消。两种操作都会保留原 PDF 文件。 |
+| 定位页码 | 上一页、下一页、左右方向键、Page Up / Page Down 或侧栏缩略图。Ctrl + G 或点击页码框，输入页码后回车。 |
+| 浏览 | 滚轮、上下键、空格、Shift + 空格、Home / End。中键拖动平移，Shift + 滚轮横向移动。 |
+| 改变倍率 | Ctrl + 滚轮以鼠标位置为中心，或使用加减按钮和 Ctrl + 加减号。点击百分比或按 Ctrl + 0 恢复 100%，Ctrl + 2 适合宽度。 |
+| 选择文字 | 左键正向或反向拖动，可跨行和跨页。点击“复制”或按 Ctrl + C，按 Esc 清除。 |
+| 切换目录 | 点击工具栏“目录”显示或隐藏侧栏。在侧栏顶部切换“缩略图”和“目录树”。两个列表都支持滚轮、拖动滑块和点击轨道，滚动列表时正文保持原位。 |
+| 浏览书签 | 点击箭头展开或折叠分支，点击标题或页码跳到对应页或页内位置。没有跳转目标的分组可以点击标题展开。切换视图会保留展开状态和各自的滚动位置。 |
+
+随包的 `example.pdf` 包含三级书签。在“目录树”中展开“行长对比”，或点击“段落与留白”试用页内定位。未嵌入书签的 PDF 会显示“此 PDF 没有书签”，可切回缩略图浏览。
+
+### 本地历史记录
+
+成功打开的 PDF 按最近打开顺序排列。重复打开同一路径会将其移到首位，位于不同文件夹的同名文件分别列出。若文件已移动或无法访问，阅读器会保留当前文档并提示重新选择文件。历史记录中的失效条目仍可删除。
+
+数据库位于 `%LOCALAPPDATA%\PDFReader\history.sqlite3`，与便携程序分开保存。只记录条目编号、绝对路径和打开时间，不保存密码或 PDF 内容。历史从此版本首次成功打开文件时开始记录。
+
+![历史记录和逐条删除按钮](docs/phase1/history.png)
+
+## 编译和打包
+
+需要 Rust stable MSVC、Visual Studio C++ x64 工具链和 Windows SDK。项目的 `rust-toolchain.toml` 只为此目录选用 MSVC。工作区包含依赖锁文件和配套 PDFium，构建脚本会把 DLL 复制到可执行文件旁。
+
+在项目根目录用 PowerShell 运行。首次获取依赖需要网络。本机已在项目目录缓存依赖，可以复用。
+
+```powershell
+if (Test-Path -LiteralPath .cargo-cache/registry) {
+    $env:CARGO_HOME = Join-Path $PWD '.cargo-cache'
+}
+cargo run --locked -- tests/fixtures/bookmarks.pdf
+cargo test --locked --workspace
+.\packaging\windows\build.ps1
+```
+
+打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/PDFReader-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
+
+## 当前实现
+
+| 模块 | 职责 |
+| --- | --- |
+| [reader-core](crates/reader-core/src/lib.rs) | 页面尺寸、位图上限、命中点和选区数据。 |
+| [reader-view-logic](crates/reader-view-logic/src/lib.rs) | 连续布局、可见页、定点缩放、书签层级、跳转和尺寸更新。 |
+| [reader-app](crates/reader-app/src/lib.rs) | 文档接口、Tokio 调度、会话和选区版本校验。 |
+| [reader-store](crates/reader-store/src/lib.rs) | 在专用线程上初始化 SQLite，保存、读取和删除历史记录。 |
+| [reader-pdf](crates/reader-pdf/src/lib.rs) | 文档线程独占 PDFium，通过绝对路径加载 DLL，渲染 BGRA，读取书签、页内目标、文字和行框。 |
+| [reader-desktop](crates/reader-desktop/src/reader) | GPUI Kit 组件、窗口事件、缩略图与目录树、缓存和选区覆盖层。 |
+
+- 固定倍率范围为 20% 到 600%。位图缓存上限为 128 MiB，每幅位图上限为 32 MiB，单边最多 4096 像素。高倍率下可能限制清晰度，状态栏会提示。
+- 目录树按原文顺序显示嵌入的 PDF 书签。仅支持本文档内的跳转，保留当前缩放设置。不会打开书签中的外部地址或文件。书签超过 10 万条或标题合计超过 16 MiB 时会在侧栏提示，缩略图和正文仍可使用。
+- 文字按 PDFium 返回的字符顺序选取，单次最多跨 64 页。没有文字层的页面可显示。复杂表格和多栏文档的阅读顺序受原文件影响。
+- 翻译浮窗、模型服务、OCR 和跨会话阅读位置恢复尚未接入。关闭文档会清除当前选区和阅读位置。

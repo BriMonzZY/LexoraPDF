@@ -1,0 +1,7 @@
+/target/
+/dist/
+/.cargo-cache/
+*.log
+__pycache__/
+history.sqlite3
+history.sqlite3-*

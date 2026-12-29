@@ -1,0 +1,16 @@
+# PDF 阅读器 · Windows x64
+
+将压缩包解压到本地，保留同目录下的 `pdf-reader.exe` 和 `pdfium.dll`。双击程序后按 Ctrl + O，或将 `example.pdf` 拖入窗口。程序离线运行，以只读方式打开文件。运行环境需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+
+用 Page Up / Page Down 翻页，Ctrl + G 输入页码，回车跳转。滚轮连续滚动，Ctrl + 滚轮缩放，Ctrl + 2 适合宽度，Ctrl + 0 恢复 100%。左键拖选，Ctrl + C 复制，Esc 清除选区。没有文字层的页面只能查看。
+
+点击“目录”显示或隐藏侧栏。点击“缩略图”按页浏览，点击“目录树”查看 PDF 内嵌书签。用箭头展开或折叠分支，点击标题或页码跳转。随附样本包含三级书签，可以在“屏幕阅读”下展开“行长对比”试用。书签仅在当前 PDF 内跳转。
+
+点击“历史记录”或按 Ctrl + H 可查看曾打开的 PDF。点击文件名重新打开，点击行末的垃圾桶删除单条记录。点击“清空记录”并确认可清空全部记录。历史保存在当前用户的 `%LOCALAPPDATA%\PDFReader\history.sqlite3` 中，包含文件路径和最近打开时间。删除历史记录不会删除原文件。
+
+## 引擎与第三方组件
+
+- PDFium 151.0.7891.0，Windows x64，无 V8 或 XFA 扩展。来源为 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F7891)，本项目取自 [pypdfium2 5.10.1](https://pypi.org/project/pypdfium2/5.10.1/) Windows x64 包的 `pypdfium2_raw`，保留原始 `version.json` 和对应的许可文件。SHA-256 为 `E66BD5AEFC2829F12EF41227F83A6EC6D60673EC77EF64153A05E7FFBAE9072E`。
+- [pdfium-render 0.9.8](https://docs.rs/pdfium-render/0.9.8/pdfium_render/) 通过 `pdfium_7881` 接口动态加载上述 DLL。DLL 的构建号和 Rust 绑定的接口基线分别固定。
+- 使用 [GPUI Kit 1.1.0](https://github.com/longbridge/gpui-kit/tree/v1.1.0)、GPUI 0.3.0 及 GPUI Kit Assets 提供的 Lucide 图标。阅读器的版式参考 [Argus 的浅色界面](https://github.com/Ray-lea/Argus/blob/8224a9afe3974e3826903db49c4b320aaf525386/docs/images/screenshot-light.png)，应用代码与书页标志独立实现。
+- 便携包的 `licenses/pdfium` 含 PDFium 和相关第三方库声明，`licenses/LICENSE-LUCIDE` 为工具栏图标许可，`licenses/rust.txt` 记录本次构建解析到的 Rust 包、声明的许可和包内附带的许可文本。

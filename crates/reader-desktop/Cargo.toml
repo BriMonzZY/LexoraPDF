@@ -1,0 +1,24 @@
+[package]
+name = "reader-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+reader-core.workspace = true
+reader-app.workspace = true
+reader-view-logic.workspace = true
+reader-pdf.workspace = true
+reader-store.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+
+[[bin]]
+name = "pdf-reader"
+path = "src/main.rs"
+
+[features]
+ui-test = ["gpui-kit/driver"]

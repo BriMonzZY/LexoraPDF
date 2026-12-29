@@ -1,0 +1,5 @@
+# Keep PDF byte offsets and binary assets intact on Windows checkouts.
+*.pdf binary
+*.dll binary
+*.ico binary
+*.png binary

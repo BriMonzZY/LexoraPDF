@@ -1,0 +1,54 @@
+---
+config:
+  theme: base
+  htmlLabels: false
+  fontFamily: "Microsoft YaHei, sans-serif"
+  themeVariables:
+    fontFamily: "Microsoft YaHei, sans-serif"
+    fontSize: "16px"
+    lineColor: "#5b7189"
+    edgeLabelBackground: "#ffffff"
+    primaryTextColor: "#283d53"
+  flowchart:
+    diagramPadding: 18
+    nodeSpacing: 30
+    rankSpacing: 43
+    padding: 15
+    wrappingWidth: 430
+    curve: monotoneY
+---
+flowchart TB
+    accTitle: Windows PDF 阅读器与 AI 翻译架构
+    accDescr: GPUI Kit 主线程与 Rust 应用层交换命令和事件。应用层协调 PDFium 专用线程、Tokio 翻译任务和 SQLite 存储线程。只有服务适配器通过 HTTPS 发送待译文本，原始文件和页面位图保留在本机。
+
+    ui["GPUI Kit  ·  窗口主线程<br/>视图逻辑计算布局和选区，界面绘制原文与译文"]
+    app["reader-app  ·  应用调度<br/>文档会话　渲染优先级　翻译任务状态"]
+    pdf["PDFium  ·  专用线程<br/>渲染　字符命中　逐页提取"]
+    translate["Tokio  ·  翻译队列<br/>划词优先　全文分块　限流"]
+    storage["rusqlite  ·  存储线程<br/>读取缓存　逐块提交事务"]
+    source["本地 PDF 文件<br/>按需读取原文页"]
+    db["SQLite 数据库<br/>阅读位置　进度　译文"]
+    adapter["AI 服务适配器<br/>reqwest  ·  兼容协议"]
+    secret["本机凭据<br/>会话密钥或 Windows DPAPI"]
+    remote["用户配置的模型服务"]
+
+    ui <-->|命令与事件| app
+    app <-->|位图与文字| pdf
+    app <-->|选区或段落| translate
+    app <-->|查询与提交| storage
+    pdf -->|读取| source
+    translate <-->|调用与校验| adapter
+    storage <-->|读写| db
+    adapter <-->|HTTPS · 待译文本与译文| remote
+    adapter -->|按服务取用| secret
+
+    classDef window fill:#e8f1ff,stroke:#6594ce,stroke-width:1.4px,color:#163f71
+    classDef core fill:#173e67,stroke:#173e67,stroke-width:1.5px,color:#ffffff
+    classDef work fill:#e0f5ee,stroke:#34937e,stroke-width:1.4px,color:#115445
+    classDef local fill:#f4f6fa,stroke:#91a2b8,stroke-width:1.3px,color:#2e455f
+    classDef external fill:#fff1da,stroke:#c5811f,stroke-width:1.6px,color:#743f0a
+    class ui window
+    class app core
+    class pdf,translate,storage work
+    class source,secret,adapter,db local
+    class remote external

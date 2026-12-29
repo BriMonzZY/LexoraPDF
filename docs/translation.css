@@ -1,0 +1,18 @@
+/* Mermaid CLI · native SVG text on a white background */
+svg .node rect.label-container {
+  rx: 10px;
+  ry: 10px;
+}
+svg .node .row:first-child .text-inner-tspan {
+  font-weight: 700;
+}
+svg .node .row:first-child {
+  transform: translateY(-2px);
+}
+svg .edgeLabel rect.background {
+  opacity: 1 !important;
+}
+svg .edgeLabel .text-inner-tspan {
+  font-size: 14px;
+  fill: #415774;
+}

@@ -1,0 +1,164 @@
+use super::*;
+
+impl Reader {
+    pub(super) fn scrollbar(&self, v: &Layout, target: ScrollTarget) -> Option<Div> {
+        let bar = target.bar(v, &self.directory)?;
+        let active =
+            matches!(self.gesture, Some(Gesture::Bar { target: held, .. }) if held == target);
+        let thumb = div()
+            .absolute()
+            .bg(if active { rgb(BLUE) } else { rgba(0x7b8b9cc0) })
+            .cursor_pointer()
+            .rounded_full()
+            .when(!active, |d| d.hover(|s| s.bg(rgb(0x617a96))));
+        Some(if target == ScrollTarget::Horizontal {
+            thumb
+                .bottom(p(4.))
+                .left(p(bar.start))
+                .w(p(bar.length))
+                .h(p(6.))
+        } else {
+            thumb
+                .right(p(4.))
+                .top(p(bar.start))
+                .w(p(6.))
+                .h(p(bar.length))
+        })
+    }
+
+    pub(super) fn thumbnails(&self, v: &Layout, mut list: Div) -> Div {
+        for page in self.thumb_pages(v) {
+            let active = page == v.current();
+            let (w, h) = self.thumb(v, page);
+            let mut tile = div().w(p(w)).h(p(h)).bg(rgb(0xffffff)).shadow_sm();
+            if let Some(frame) = self.cache.get(page, true) {
+                tile = tile.child(
+                    img(frame.image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                );
+            }
+            let card = column()
+                .absolute()
+                .items_center()
+                .justify_center()
+                .gap(p(4.))
+                .top(p(page as f64 * ROW - self.directory.y()))
+                .w_full()
+                .h(p(ROW))
+                .cursor_pointer()
+                .text_color(rgb(if active { BLUE } else { MUTED }))
+                .hover(|s| s.bg(rgb(0xeaf2fa)))
+                .when(active, |s| {
+                    s.bg(rgb(0xe8f2fe)).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(p((ROW - 40.) / 2.))
+                            .w(p(3.))
+                            .h(p(40.))
+                            .rounded_full()
+                            .bg(rgb(BLUE)),
+                    )
+                })
+                .child(
+                    div()
+                        .border_2()
+                        .rounded(p(4.))
+                        .p(p(2.))
+                        .border_color(if active { rgb(BLUE) } else { rgba(0xd5dee786) })
+                        .child(tile),
+                )
+                .child(
+                    div()
+                        .text_size(p(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child((page + 1).to_string()),
+                );
+            list = list.child(card);
+        }
+        list
+    }
+
+    fn page(&self, v: &Layout, page: usize) -> Div {
+        let r = v.rect(page);
+        let mut layer = div()
+            .absolute()
+            .left(p(r.x))
+            .top(p(r.y))
+            .w(p(r.w))
+            .h(p(r.h))
+            .bg(rgb(0xffffff))
+            .shadow_md()
+            .overflow_hidden();
+        if let Some(frame) = self.cache.get(page, false) {
+            if frame.has_text {
+                layer = layer.cursor(CursorStyle::IBeam);
+            }
+            layer = layer.child(
+                img(frame.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            );
+        } else {
+            let failed = self.failed.iter().any(|k| k.page == page && !k.thumbnail);
+            layer = layer.child(
+                row()
+                    .h_full()
+                    .justify_center()
+                    .text_color(rgb(MUTED))
+                    .child(if failed {
+                        "无法渲染此页"
+                    } else {
+                        "正在渲染…"
+                    }),
+            );
+        }
+        for rect in self.selection.boxes.iter().filter(|r| r.page == page) {
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(p(rect.left * r.w))
+                    .top(p(rect.top * r.h - 1.))
+                    .w(p((rect.right - rect.left) * r.w))
+                    .h(p((rect.bottom - rect.top) * r.h + 2.))
+                    .bg(rgba(0x3696ff59)),
+            );
+        }
+        layer
+    }
+
+    pub(super) fn canvas(&self, v: &Layout, cx: &Context<Self>) -> Div {
+        let paper = div()
+            .relative()
+            .overflow_hidden()
+            .w(p(v.width))
+            .h_full()
+            .bg(rgb(0xe2e9f0))
+            .children(v.visible().map(|i| self.page(v, i)))
+            .children(self.scrollbar(v, ScrollTarget::Horizontal))
+            .children(self.scrollbar(v, ScrollTarget::Vertical));
+        row()
+            .relative()
+            .w_full()
+            .h(p(v.height))
+            .overflow_hidden()
+            .rounded(p(9.))
+            .when(self.sidebar, |d| d.child(self.directory_panel(v, cx)))
+            .child(paper)
+            .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
+                let x = num(e.position.x) - s.left();
+                if let Some(v) = &mut s.view {
+                    v.zoom_by(1. + e.delta as f64, x, num(e.position.y) - TOP);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::up))
+    }
+}
