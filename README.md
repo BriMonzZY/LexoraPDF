@@ -1,4 +1,11 @@
-# Windows PDF 阅读器
+<div align="center">
+
+<img src="resources\pdf-reader.svg" width="112" height="112" alt="LexoraPDF 标志">
+
+# LexoraPDF
+
+**现代、轻量化的PDF阅读器**
+
 
 Rust 原生桌面应用，支持离线阅读、阅读进度记忆、全文搜索、页面旋转、历史记录、PDF 书签导航、连续滚动、缩放、文字选择和复制。当前交付对应 [架构规划](ARCHITECTURE.md) 第一阶段，提前实现了第二阶段的文字选择。无需配置 API Key，应用只读打开原文件。
 
