@@ -31,7 +31,9 @@ impl Reader {
             let active = page == v.current();
             let (w, h) = self.thumb(v, page);
             let mut tile = div().w(p(w)).h(p(h)).bg(rgb(0xffffff)).shadow_sm();
-            if let Some(frame) = self.cache.get(page, true) {
+            if let Some(frame) = self.cache.get(page, true)
+                && frame.spec.rotation == v.rotation(page)
+            {
                 tile = tile.child(
                     img(frame.image.clone())
                         .size_full()
@@ -91,7 +93,9 @@ impl Reader {
             .bg(rgb(0xffffff))
             .shadow_md()
             .overflow_hidden();
-        if let Some(frame) = self.cache.get(page, false) {
+        if let Some(frame) = self.cache.get(page, false)
+            && frame.spec.rotation == v.rotation(page)
+        {
             if frame.has_text {
                 layer = layer.cursor(CursorStyle::IBeam);
             }
@@ -114,15 +118,56 @@ impl Reader {
                     }),
             );
         }
-        for rect in self.selection.boxes.iter().filter(|r| r.page == page) {
+        // Paint all text overlays in a single pass, with no layout node per hit.
+        let mut marks = Vec::new();
+        let rotation = v.rotation(page);
+        let mut mark = |rect, color| {
+            let rect = rotation.highlight(rect);
+            if r.y + rect.bottom * r.h >= 0. && r.y + rect.top * r.h <= v.height {
+                marks.push((rect, color));
+            }
+        };
+        let start = self.find.matches.partition_point(|m| m.page < page);
+        for (i, hit) in self
+            .find
+            .matches
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, m)| m.page == page)
+        {
+            let color = if i == self.find.active {
+                0xff8a0078
+            } else {
+                0xffdf0068
+            };
+            for &rect in &hit.boxes {
+                mark(rect, color);
+            }
+        }
+        for &rect in self.selection.boxes.iter().filter(|r| r.page == page) {
+            mark(rect, 0x3696ff59);
+        }
+        if !marks.is_empty() {
             layer = layer.child(
-                div()
-                    .absolute()
-                    .left(p(rect.left * r.w))
-                    .top(p(rect.top * r.h - 1.))
-                    .w(p((rect.right - rect.left) * r.w))
-                    .h(p((rect.bottom - rect.top) * r.h + 2.))
-                    .bg(rgba(0x3696ff59)),
+                gpui_kit::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        for (rect, color) in marks {
+                            let origin =
+                                bounds.origin + point(p(rect.left * r.w), p(rect.top * r.h - 1.));
+                            let extent = size(
+                                p((rect.right - rect.left) * r.w),
+                                p((rect.bottom - rect.top) * r.h + 2.),
+                            );
+                            w.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
+                        }
+                    },
+                )
+                .absolute()
+                .left_0()
+                .top_0()
+                .size_full(),
             );
         }
         layer
@@ -149,8 +194,9 @@ impl Reader {
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
                 let x = num(e.position.x) - s.left();
+                let y = num(e.position.y) - s.top();
                 if let Some(v) = &mut s.view {
-                    v.zoom_by(1. + e.delta as f64, x, num(e.position.y) - TOP);
+                    v.zoom_by(1. + e.delta as f64, x, y);
                     cx.notify();
                 }
             }))

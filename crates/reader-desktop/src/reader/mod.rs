@@ -2,6 +2,7 @@ mod cache;
 mod canvas;
 mod controls;
 mod directory;
+mod find;
 mod history;
 mod ui;
 
@@ -22,6 +23,7 @@ use reader_view_logic::{Layout, Outline, Scrollbar, Zoom};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 const TOP: f64 = 84.;
+const FIND_HEIGHT: f64 = 43.;
 const FOOT: f64 = 29.;
 const PAD: f64 = 12.;
 const ROW: f64 = 158.;
@@ -83,6 +85,7 @@ enum Gesture {
 pub struct Reader {
     commands: Commands,
     history: history::Panel,
+    find: find::Panel,
     session: u64,
     file: Option<PathBuf>,
     view: Option<Layout>,
@@ -175,6 +178,7 @@ impl Reader {
         let mut s = Self {
             commands,
             history: history::Panel::new(history),
+            find: find::Panel::new(window, cx),
             session: 0,
             file: None,
             view: None,
@@ -228,6 +232,7 @@ impl Reader {
         }
         self.session += 1;
         self.history.hide();
+        self.find.close(window, cx);
         self.cache.clear(window);
         self.settle = None;
         self.wanted.clear();
@@ -350,6 +355,14 @@ impl Reader {
                     }
                 }
             }
+            Event::Searched(id, page, result) => {
+                if let Some(v) = &mut self.view
+                    && self.find.receive(id, page, result.ok(), v)
+                {
+                    cx.notify();
+                }
+                return;
+            }
             Event::Selected(rev, result) if self.revision == rev => match result {
                 Ok(selection) => {
                     #[cfg(feature = "ui-test")]
@@ -379,8 +392,12 @@ impl Reader {
         let size = w.viewport_size();
         (
             (num(size.width) - self.left() - PAD).max(1.),
-            (num(size.height) - TOP - FOOT).max(1.),
+            (num(size.height) - self.top() - FOOT).max(1.),
         )
+    }
+
+    fn top(&self) -> f64 {
+        TOP + if self.find.visible { FIND_HEIGHT } else { 0. }
     }
 
     fn left(&self) -> f64 {
@@ -431,7 +448,9 @@ impl Reader {
         if self.sidebar && self.directory.tab == Tab::Thumbnails {
             for i in self.thumb_pages(v) {
                 let (w, h) = self.thumb(v, i);
-                wanted.push(RenderSpec::fit(i, w * self.dpi, h * self.dpi, 1024 * 1024, true).0);
+                let mut spec = RenderSpec::fit(i, w * self.dpi, h * self.dpi, 1024 * 1024, true).0;
+                spec.rotation = v.rotation(i);
+                wanted.push(spec);
             }
         }
         if visible.end < v.count() {
@@ -444,10 +463,12 @@ impl Reader {
         // for its replacement once the target has stopped changing.
         if wanted.iter().any(|new| {
             !new.thumbnail
-                && self
-                    .wanted
-                    .iter()
-                    .any(|old| !old.thumbnail && old.page == new.page && old != new)
+                && self.wanted.iter().any(|old| {
+                    !old.thumbnail
+                        && old.page == new.page
+                        && old.rotation == new.rotation
+                        && old != new
+                })
         }) {
             let timer = cx
                 .background_executor()
@@ -474,16 +495,19 @@ impl Reader {
         let drag = self.drag.map(|d| (self.revision, d));
         let bookmarks = self.sidebar && self.directory.needs_bookmarks();
         let locate = v.pending_location();
+        let search = self.find.query.clone();
         self.commands.send_if_modified(|req| {
             if req.missing == missing
                 && req.drag == drag
                 && req.bookmarks == bookmarks
                 && req.locate == locate
+                && req.search == search
             {
                 return false;
             }
             req.bookmarks = bookmarks;
             req.locate = locate;
+            req.search = search;
             req.missing = missing;
             req.drag = drag;
             true

@@ -4,10 +4,10 @@ mod bookmarks;
 
 use anyhow::{Context, Result, ensure};
 use pdfium_render::prelude::*;
-use reader_app::{Document, DocumentEngine, OpenError, Worker};
+use reader_app::{Document, DocumentEngine, OpenError, SearchQuery, Worker};
 use reader_core::{
     Bookmark, Destination, Drag, Highlight, Hit, PageBitmap, PageOffset, PageSize, RenderSpec,
-    Selection,
+    Rotation, SearchMatch, Selection,
 };
 use std::path::Path;
 
@@ -43,8 +43,46 @@ fn config(spec: RenderSpec) -> PdfRenderConfig {
     // GPUI consumes BGRA directly. Disable the default R/B swap.
     PdfRenderConfig::new()
         .set_fixed_size(spec.w as i32, spec.h as i32)
+        .rotate(
+            match spec.rotation {
+                Rotation::R0 => PdfPageRenderRotation::None,
+                Rotation::R90 => PdfPageRenderRotation::Degrees90,
+                Rotation::R180 => PdfPageRenderRotation::Degrees180,
+                Rotation::R270 => PdfPageRenderRotation::Degrees270,
+            },
+            false,
+        )
         .set_format(PdfBitmapFormat::BGRA)
         .set_reverse_byte_order(false)
+}
+
+/// Project onto a virtual grid (no bitmap allocation). PDFium accounts for
+/// embedded rotation and cropping. The view applies any additional rotation.
+fn highlights(
+    page: &PdfPage<'_>,
+    index: usize,
+    segments: PdfPageTextSegments<'_>,
+) -> Result<Vec<Highlight>> {
+    const EDGE: i32 = 32768;
+    let cfg = PdfRenderConfig::new().set_fixed_size(EDGE, EDGE);
+    let fraction = |n: i32| (n as f64 / EDGE as f64).clamp(0., 1.);
+    let mut boxes = Vec::new();
+    for segment in segments.iter() {
+        let r = segment.bounds();
+        let (x1, y1) = page.points_to_pixels(r.left(), r.top(), &cfg)?;
+        let (x2, y2) = page.points_to_pixels(r.right(), r.bottom(), &cfg)?;
+        let rect = Highlight {
+            page: index,
+            left: fraction(x1.min(x2)),
+            top: fraction(y1.min(y2)),
+            right: fraction(x1.max(x2)),
+            bottom: fraction(y1.max(y2)),
+        };
+        if rect.left < rect.right && rect.top < rect.bottom {
+            boxes.push(rect);
+        }
+    }
+    Ok(boxes)
 }
 
 impl DocumentEngine for Engine<'_> {
@@ -193,41 +231,33 @@ impl DocumentEngine for Engine<'_> {
                 }
             }
 
-            let spec = if index == a.spec.page {
-                a.spec
-            } else if index == b.spec.page {
-                b.spec
-            } else {
-                RenderSpec::fit(
-                    index,
-                    page.width().value as f64 * 3.,
-                    page.height().value as f64 * 3.,
-                    reader_core::MAX_PAGE_BYTES,
-                    false,
-                )
-                .0
-            };
-            let cfg = config(spec);
             let segments = text.segments_subset(start, end - start + 1);
-            for segment in segments.iter() {
-                let r = segment.bounds();
-                let (x1, y1) = page.points_to_pixels(r.left(), r.top(), &cfg)?;
-                let (x2, y2) = page.points_to_pixels(r.right(), r.bottom(), &cfg)?;
-                // Embedded /Rotate and CropBox are already accounted for by PDFium.
-                let u = |x: i32| (x as f64 / spec.w as f64).clamp(0., 1.);
-                let v = |y: i32| (y as f64 / spec.h as f64).clamp(0., 1.);
-                if x1 != x2 && y1 != y2 {
-                    selection.boxes.push(Highlight {
-                        page: index,
-                        left: u(x1.min(x2)),
-                        top: v(y1.min(y2)),
-                        right: u(x1.max(x2)),
-                        bottom: v(y1.max(y2)),
-                    });
+            selection.boxes.extend(highlights(&page, index, segments)?);
+        }
+        Ok(selection)
+    }
+
+    fn search(&self, index: usize, query: &SearchQuery, limit: usize) -> Result<Vec<SearchMatch>> {
+        let mut matches = Vec::new();
+        if query.text.trim().is_empty() || query.text.contains('\0') {
+            return Ok(matches);
+        }
+        let page = self.doc()?.pages().get(index as i32)?;
+        let text = page.text()?;
+        if !text.is_empty() {
+            let options = PdfSearchOptions::new().match_case(query.match_case);
+            let search = text.search(&query.text, &options)?;
+            while matches.len() < limit {
+                let Some(segments) = search.find_next() else {
+                    break;
+                };
+                let boxes = highlights(&page, index, segments)?;
+                if !boxes.is_empty() {
+                    matches.push(SearchMatch { page: index, boxes });
                 }
             }
         }
-        Ok(selection)
+        Ok(matches)
     }
 }
 

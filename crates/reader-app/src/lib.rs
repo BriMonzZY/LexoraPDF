@@ -4,7 +4,8 @@ pub mod history;
 
 use anyhow::Result;
 use reader_core::{
-    Bookmark, Destination, Drag, PageBitmap, PageOffset, PageSize, RenderSpec, Selection,
+    Bookmark, Destination, Drag, PageBitmap, PageOffset, PageSize, RenderSpec, SearchMatch,
+    Selection,
 };
 use std::{
     path::{Path, PathBuf},
@@ -23,6 +24,15 @@ pub struct Document {
     pub first: Vec<PageSize>,
 }
 
+pub const MATCH_LIMIT: usize = 50_000;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub id: u64,
+    pub text: Arc<str>,
+    pub match_case: bool,
+}
+
 #[derive(Debug)]
 pub enum OpenError {
     Password,
@@ -37,6 +47,7 @@ pub trait DocumentEngine {
     fn locate(&self, target: Destination) -> Result<PageOffset>;
     fn render(&self, spec: RenderSpec) -> Result<PageBitmap>;
     fn select(&self, drag: Drag) -> Result<Selection>;
+    fn search(&self, page: usize, query: &SearchQuery, limit: usize) -> Result<Vec<SearchMatch>>;
     fn close(&mut self);
 }
 
@@ -49,6 +60,7 @@ pub struct Intent {
     /// Ordered visible pages, thumbnails, then at most two neighbours.
     pub missing: Vec<RenderSpec>,
     pub drag: Option<(u64, Drag)>,
+    pub search: Option<SearchQuery>,
 }
 
 pub enum Event {
@@ -58,6 +70,7 @@ pub enum Event {
     Measured(usize, Result<Vec<PageSize>>),
     Rendered(RenderSpec, Result<PageBitmap>),
     Selected(u64, Result<Selection>),
+    Searched(u64, usize, Result<Vec<SearchMatch>>),
     Closed,
     Unavailable(String),
 }
@@ -69,6 +82,7 @@ enum Job {
     Measure(usize, usize),
     Render(RenderSpec),
     Select(u64, Drag),
+    Search(SearchQuery, usize, usize),
     Close,
 }
 
@@ -92,6 +106,9 @@ impl Worker {
                 Job::Locate(id, target) => Event::Located(id, engine.locate(target)),
                 Job::Render(spec) => Event::Rendered(spec, engine.render(spec)),
                 Job::Select(rev, drag) => Event::Selected(rev, engine.select(drag)),
+                Job::Search(query, page, limit) => {
+                    Event::Searched(query.id, page, engine.search(page, &query, limit))
+                }
             };
             if reply.send(event).is_err() {
                 break;
@@ -108,6 +125,9 @@ struct Planner {
     revision: u64,
     bookmarks_sent: bool,
     navigation: u64,
+    search_id: Option<u64>,
+    search_page: usize,
+    matches: usize,
     measured: usize,
     count: usize,
 }
@@ -155,6 +175,20 @@ impl Planner {
             let first = self.measured;
             self.measured += n;
             return Some(Job::Measure(first, n));
+        }
+        // Yield between pages so opening another file, scrolling or typing
+        // a new query never waits for a full document scan.
+        if let Some(query) = &request.search {
+            if self.search_id != Some(query.id) {
+                self.search_id = Some(query.id);
+                self.search_page = 0;
+                self.matches = 0;
+            }
+            if self.search_page < self.count && self.matches < MATCH_LIMIT {
+                let page = self.search_page;
+                self.search_page += 1;
+                return Some(Job::Search(query.clone(), page, MATCH_LIMIT - self.matches));
+            }
         }
         None
     }
@@ -213,6 +247,10 @@ pub fn start(
                                         live.drag.is_some_and(|(id, _)| id == *rev)
                                     }
                                     Event::Rendered(key, _) => live.missing.contains(key),
+                                    Event::Searched(id, _, result) => {
+                                        planner.matches += result.as_ref().map_or(0, Vec::len);
+                                        live.search.as_ref().is_some_and(|q| q.id == *id)
+                                    }
                                     _ => true,
                                 }
                         };
@@ -230,6 +268,39 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_yields_to_render_and_restarts_on_revision_change() {
+        let mut p = Planner {
+            count: 3,
+            measured: 3,
+            ..Planner::default()
+        };
+        let mut request = Intent {
+            search: Some(SearchQuery {
+                id: 1,
+                text: "a".into(),
+                match_case: false,
+            }),
+            ..Intent::default()
+        };
+        assert!(matches!(
+            p.next(&request),
+            Some(Job::Search(_, 0, MATCH_LIMIT))
+        ));
+        request
+            .missing
+            .push(RenderSpec::fit(1, 90., 120., 200_000, false).0);
+        assert!(matches!(p.next(&request), Some(Job::Render(_))));
+        assert!(matches!(p.next(&request), Some(Job::Search(_, 1, _))));
+        request.search.as_mut().unwrap().id = 2;
+        assert!(matches!(p.next(&request), Some(Job::Search(q, 0, _)) if q.id == 2));
+        p.matches = MATCH_LIMIT;
+        assert!(p.next(&request).is_none());
+        request.search = None;
+        p.matches = 0;
+        assert!(p.next(&request).is_none());
+    }
 
     #[test]
     fn bookmarks_are_lazy_and_requested_once_per_document() {
@@ -269,6 +340,7 @@ mod tests {
             w: 100,
             h: 120,
             thumbnail: false,
+            rotation: Default::default(),
         };
         let mut p = Planner {
             count: 500,

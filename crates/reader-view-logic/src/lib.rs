@@ -1,6 +1,8 @@
 //! Continuous layout in logical pixels. Cumulative offsets are f64 so the
 //! last page of a long book is just as precise as the first.
-use reader_core::{CACHE_BYTES, Destination, Hit, PageOffset, PageSize, RenderSpec};
+use reader_core::{
+    CACHE_BYTES, Destination, Highlight, Hit, PageOffset, PageSize, RenderSpec, Rotation,
+};
 use std::ops::Range;
 
 mod scrollbar;
@@ -29,6 +31,7 @@ pub struct Rect {
 #[derive(Debug)]
 pub struct Layout {
     sizes: Vec<PageSize>,
+    rotations: Vec<Rotation>,
     rects: Vec<Rect>,
     pub width: f64,
     pub height: f64,
@@ -45,8 +48,15 @@ pub struct Layout {
 #[derive(Clone, Copy, Debug)]
 struct Jump {
     page: usize,
-    offset: PageOffset,
-    pending: Option<Destination>,
+    anchor: Anchor,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Anchor {
+    Top,
+    Pending(Destination),
+    Bookmark(PageOffset),
+    Match(Highlight),
 }
 
 impl Layout {
@@ -55,6 +65,7 @@ impl Layout {
         sizes[..first.len()].copy_from_slice(first);
         let mut view = Self {
             sizes,
+            rotations: vec![Rotation::R0; pages],
             rects: Vec::with_capacity(pages),
             width,
             height,
@@ -75,7 +86,8 @@ impl Layout {
         self.rects.clear();
         self.content_w = self.width;
         let mut y = GAP;
-        for size in &self.sizes {
+        for (&size, &rotation) in self.sizes.iter().zip(&self.rotations) {
+            let size = rotation.size(size);
             let w = match self.zoom {
                 Zoom::Width => (self.width - 2. * MARGIN).max(1.),
                 Zoom::Scale(factor) => (size.w * PX_PER_PT * factor).max(1.),
@@ -95,7 +107,23 @@ impl Layout {
         self.rects.len()
     }
     pub fn size(&self, page: usize) -> PageSize {
-        self.sizes[page]
+        self.rotation(page).size(self.sizes[page])
+    }
+    pub fn rotation(&self, page: usize) -> Rotation {
+        self.rotations[page]
+    }
+    pub fn rotate(&mut self, clockwise: bool, all: bool) {
+        let page = self.current();
+        let range = if all { 0..self.count() } else { page..page + 1 };
+        for rotation in &mut self.rotations[range] {
+            *rotation = rotation.turn(clockwise);
+        }
+        self.layout();
+        self.x = self.max_x() / 2.;
+        self.place(self.jumped.unwrap_or(Jump {
+            page,
+            anchor: Anchor::Top,
+        }));
     }
     pub fn max_x(&self) -> f64 {
         (self.content_w - self.width).max(0.)
@@ -104,7 +132,7 @@ impl Layout {
         (self.content_h - self.height).max(0.)
     }
     pub fn scale(&self, page: usize) -> f64 {
-        self.rects[page].w / self.sizes[page].w / PX_PER_PT
+        self.rects[page].w / self.size(page).w / PX_PER_PT
     }
 
     pub fn rect(&self, page: usize) -> Rect {
@@ -125,8 +153,14 @@ impl Layout {
     pub fn jump(&mut self, page: usize) {
         self.place(Jump {
             page: page.min(self.count() - 1),
-            offset: PageOffset::default(),
-            pending: None,
+            anchor: Anchor::Top,
+        });
+    }
+
+    pub fn reveal(&mut self, rect: Highlight) {
+        self.place(Jump {
+            page: rect.page,
+            anchor: Anchor::Match(rect),
         });
     }
 
@@ -137,24 +171,29 @@ impl Layout {
         self.navigation += 1;
         self.place(Jump {
             page: target.page,
-            offset: PageOffset::default(),
-            pending: (target.left.is_some() || target.top.is_some()).then_some(target),
+            anchor: if target.left.is_some() || target.top.is_some() {
+                Anchor::Pending(target)
+            } else {
+                Anchor::Top
+            },
         });
     }
 
     pub fn pending_location(&self) -> Option<(u64, Destination)> {
-        Some((self.navigation, self.jumped?.pending?))
+        match self.jumped?.anchor {
+            Anchor::Pending(target) => Some((self.navigation, target)),
+            _ => None,
+        }
     }
 
     /// Wheel input or a newer jump supersedes an outstanding PDFium conversion.
     pub fn resolve_location(&mut self, id: u64, offset: PageOffset) {
         if let Some(jump) = self.jumped
-            && jump.pending.is_some()
+            && matches!(jump.anchor, Anchor::Pending(_))
             && self.navigation == id
         {
             self.place(Jump {
-                offset,
-                pending: None,
+                anchor: Anchor::Bookmark(offset),
                 ..jump
             });
         }
@@ -162,7 +201,35 @@ impl Layout {
 
     fn place(&mut self, jump: Jump) {
         let r = self.rects[jump.page];
-        let x = if let Some(left) = jump.offset.left
+        let rotation = self.rotation(jump.page);
+        let offset = match jump.anchor {
+            Anchor::Match(rect) => {
+                let rect = rotation.highlight(rect);
+                let x = if r.w <= self.width {
+                    self.max_x() / 2.
+                } else {
+                    r.x + (rect.left + rect.right) * r.w / 2. - self.width / 2.
+                };
+                let y = r.y + (rect.top + rect.bottom) * r.h / 2. - self.height * 0.4;
+                self.scroll_to(x, y.max(r.y - GAP));
+                self.jumped = Some(jump);
+                return;
+            }
+            Anchor::Bookmark(offset) if rotation != Rotation::R0 => {
+                // FitH specifies a whole line. Use its upper end after turning.
+                let x = offset
+                    .left
+                    .unwrap_or(if rotation == Rotation::R270 { 1. } else { 0. });
+                let (left, top) = rotation.point(x, offset.top);
+                PageOffset {
+                    left: (offset.left.is_some() || rotation != Rotation::R180).then_some(left),
+                    top,
+                }
+            }
+            Anchor::Bookmark(offset) => offset,
+            _ => PageOffset::default(),
+        };
+        let x = if let Some(left) = offset.left
             && r.w > self.width
         {
             r.x + (left * r.w - MARGIN).min(r.w - self.width + MARGIN)
@@ -173,7 +240,7 @@ impl Layout {
             )
         };
         // Keep the section visible even when its destination is at the foot of the page.
-        let dy = (jump.offset.top * r.h).min((r.h - 40.).max(0.));
+        let dy = (offset.top * r.h).min((r.h - 40.).max(0.));
         self.scroll_to(x, r.y + dy - GAP);
         self.jumped = Some(jump);
     }
@@ -207,7 +274,9 @@ impl Layout {
         let r = self.rects[page];
         // A quarter of the budget is left for thumbnails and old previews.
         let budget = CACHE_BYTES * 3 / 4 / (self.visible().len() + 2);
-        RenderSpec::fit(page, r.w * dpi, r.h * dpi, budget, false)
+        let (mut spec, limited) = RenderSpec::fit(page, r.w * dpi, r.h * dpi, budget, false);
+        spec.rotation = self.rotation(page);
+        (spec, limited)
     }
 
     pub fn hit(&self, x: f64, y: f64, dpi: f64, clamp: bool) -> Option<Hit> {
@@ -285,6 +354,67 @@ mod tests {
     use super::*;
     const A: PageSize = PageSize { w: 612., h: 792. };
     const B: PageSize = PageSize { w: 792., h: 400. };
+
+    #[test]
+    fn rotation_updates_rasters_and_keeps_search_in_view() {
+        let mut v = Layout::new(5, &[A, B], 500., 380.);
+        let rect = Highlight {
+            page: 1,
+            left: 0.12,
+            top: 0.84,
+            right: 0.18,
+            bottom: 0.87,
+        };
+        v.reveal(rect);
+        let initial = v.raster(1, 1.).0;
+        for rotation in [Rotation::R90, Rotation::R180, Rotation::R270, Rotation::R0] {
+            v.rotate(true, false);
+            assert_eq!(v.current(), 1);
+            assert_eq!(v.rotation(0), Rotation::R0);
+            assert_eq!(v.rotation(1), rotation);
+            let spec = v.raster(1, 1.).0;
+            assert_eq!(spec.rotation, rotation);
+            assert_eq!(initial == spec, rotation == Rotation::R0);
+            assert!((v.scale(1) - 1.).abs() < 1e-6);
+            let r = v.rect(1);
+            let mark = rotation.highlight(rect);
+            assert!((0.0..v.height).contains(&(r.y + r.h * mark.top)));
+            assert!((0.0..v.width).contains(&(r.x + r.w * mark.left)));
+        }
+        v.rotate(false, true);
+        v.measure(3, &[B]);
+        assert_eq!(v.size(3), PageSize { w: B.h, h: B.w });
+        v.zoom_at(Zoom::Width, 100., 100.);
+        assert_eq!(v.max_x(), 0.);
+    }
+
+    #[test]
+    fn rotated_bookmark_uses_the_current_view_even_if_resolved_late() {
+        let mut v = Layout::new(4, &[A], 500., 380.);
+        v.jump_bookmark(Destination {
+            page: 1,
+            left: Some(153.),
+            top: Some(198.),
+        });
+        let (id, _) = v.pending_location().unwrap();
+        v.rotate(true, false);
+        v.resolve_location(
+            id,
+            PageOffset {
+                left: Some(0.25),
+                top: 0.75,
+            },
+        );
+        let r = v.rect(1);
+        assert!((r.y + 0.25 * r.h - GAP).abs() < 0.001);
+        assert!((r.x + 0.25 * r.w - MARGIN).abs() < 0.001);
+        v.rotate(false, false);
+        let r = v.rect(1);
+        assert!((r.y + 0.75 * r.h - GAP).abs() < 0.001);
+        v.jump(1);
+        v.rotate(false, false);
+        assert_eq!(v.rect(1).y, GAP);
+    }
 
     #[test]
     fn bookmark_position_survives_reflow_but_stale_replies_do_not_move_the_view() {

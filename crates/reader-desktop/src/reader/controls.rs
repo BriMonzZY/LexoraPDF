@@ -4,6 +4,11 @@ use super::*;
 pub(super) enum Action {
     Open,
     History,
+    Find,
+    CloseFind,
+    MatchCase,
+    FindStep { backwards: bool },
+    Rotate { clockwise: bool, all: bool },
     Close,
     Sidebar,
     Copy,
@@ -51,6 +56,19 @@ impl Reader {
         match action {
             Open => self.choose(w, cx),
             History => self.toggle_history(w, cx),
+            Find => self.find.show(w, cx),
+            CloseFind => self.find.close(w, cx),
+            MatchCase => {
+                self.find.match_case = !self.find.match_case;
+                self.find.start(w, cx);
+                self.find.input.update(cx, |input, cx| input.focus(w, cx));
+            }
+            FindStep { backwards } => {
+                if let Some(v) = &mut self.view {
+                    self.find.step(backwards, v);
+                    self.find.input.update(cx, |input, cx| input.focus(w, cx));
+                }
+            }
             Close => self.change_file(None, None, w, cx),
             Submit => self.unlock(w, cx),
             Sidebar => self.sidebar = !self.sidebar,
@@ -68,6 +86,17 @@ impl Reader {
                     match action {
                         Previous => v.jump(v.current().saturating_sub(1)),
                         Next => v.jump(v.current() + 1),
+                        Rotate { clockwise, all } => {
+                            self.gesture = None;
+                            self.settle = None;
+                            v.rotate(clockwise, all);
+                            #[cfg(feature = "ui-test")]
+                            eprintln!(
+                                "rotation={:?} page={} all={all}",
+                                v.rotation(v.current()),
+                                v.current() + 1
+                            );
+                        }
                         Zoom(f) => v.zoom_by(f, x, y),
                         Actual => v.zoom_at(reader_view_logic::Zoom::Scale(1.), x, y),
                         Fit => v.zoom_at(reader_view_logic::Zoom::Width, x, y),
@@ -77,6 +106,37 @@ impl Reader {
             }
         }
         cx.notify();
+    }
+
+    // These document shortcuts also work when an input owns the keyboard.
+    pub(super) fn shortcuts(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use self::Action::*;
+        if self.view.is_none() || self.history.visible {
+            return;
+        }
+        let k = &event.keystroke;
+        let action = match k.key.as_str() {
+            "f" if k.modifiers.control => Find,
+            "r" if k.modifiers.control => Rotate {
+                clockwise: !k.modifiers.shift,
+                all: false,
+            },
+            "f3" if self.find.visible => FindStep {
+                backwards: k.modifiers.shift,
+            },
+            "f3" => Find,
+            "escape" if self.find.visible => CloseFind,
+            "w" if k.modifiers.control => Close,
+            "o" if k.modifiers.control => Open,
+            _ => return,
+        };
+        self.command(action, w, cx);
+        cx.stop_propagation();
     }
 
     pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -132,6 +192,9 @@ impl Reader {
         } else {
             let Some(v) = &mut self.view else { return };
             match key {
+                "enter" if self.find.visible => FindStep {
+                    backwards: k.modifiers.shift,
+                },
                 "pageup" | "left" => Previous,
                 "pagedown" | "right" => Next,
                 "up" | "down" | "home" | "end" | "space" => {
@@ -155,7 +218,7 @@ impl Reader {
 
     pub(super) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let x = num(event.position.x) - self.left();
-        let y = num(event.position.y) - TOP;
+        let y = num(event.position.y) - self.top();
         let Some(v) = &mut self.view else { return };
         let delta = event.delta.pixel_delta(px(30.));
         let (dx, dy) = (num(delta.x), num(delta.y));
@@ -175,7 +238,7 @@ impl Reader {
     pub(super) fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
         let x = num(event.position.x) - self.left();
-        let y = num(event.position.y) - TOP;
+        let y = num(event.position.y) - self.top();
         let Some(v) = &mut self.view else { return };
         let target = if self.sidebar && x < 0. {
             (y >= HEADER && x >= -BAR_HIT).then_some(ScrollTarget::Directory)
@@ -212,7 +275,7 @@ impl Reader {
     }
 
     fn move_to(&mut self, point: Point<Pixels>) {
-        let (x, y) = (num(point.x) - self.left(), num(point.y) - TOP);
+        let (x, y) = (num(point.x) - self.left(), num(point.y) - self.top());
         let Some(v) = &mut self.view else { return };
         match self.gesture {
             Some(Gesture::Selecting(anchor)) => {

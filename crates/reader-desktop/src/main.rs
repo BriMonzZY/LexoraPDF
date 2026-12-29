@@ -10,7 +10,15 @@ use std::borrow::Cow;
 
 assets::icon_assets!(
     ReaderIcons,
-    [LayoutGrid, ListTree, Bookmark, FileClock, Trash]
+    [
+        LayoutGrid,
+        ListTree,
+        Bookmark,
+        FileClock,
+        Trash,
+        RotateCcw,
+        CaseSensitive
+    ]
 );
 struct ReaderAssets;
 

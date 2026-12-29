@@ -24,6 +24,17 @@ fn button(
     let tip = match action {
         Action::Open => "打开 PDF  ·  Ctrl + O",
         Action::History => "历史记录  ·  Ctrl + H",
+        Action::Find => "搜索文档  ·  Ctrl + F",
+        Action::CloseFind => "关闭搜索  ·  Esc",
+        Action::MatchCase => "区分大小写",
+        Action::FindStep { backwards: true } => "上一个结果  ·  Shift + Enter",
+        Action::FindStep { backwards: false } => "下一个结果  ·  Enter",
+        Action::Rotate {
+            clockwise: true, ..
+        } => "顺时针旋转当前页  ·  Ctrl + R，按住 Shift 点击可旋转全部页面",
+        Action::Rotate {
+            clockwise: false, ..
+        } => "逆时针旋转当前页  ·  Ctrl + Shift + R，按住 Shift 点击可旋转全部页面",
         Action::Close => "关闭文档  ·  Ctrl + W",
         Action::Sidebar => "显示或隐藏目录",
         Action::Copy => "复制所选文字  ·  Ctrl + C",
@@ -59,7 +70,16 @@ fn button(
             d.cursor_pointer()
                 .hover(move |s| s.bg(rgb(if accent { 0x075ab2 } else { 0xe2edfa })))
                 .active(move |s| s.bg(rgb(if accent { 0x06478b } else { 0xd2e6fd })))
-                .on_click(cx.listener(move |s, _, w, cx| s.command(action, w, cx)))
+                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                    let action = match action {
+                        Action::Rotate { clockwise, .. } => Action::Rotate {
+                            clockwise,
+                            all: e.modifiers().shift,
+                        },
+                        other => other,
+                    };
+                    s.command(action, w, cx)
+                }))
         })
 }
 
@@ -68,22 +88,29 @@ fn divider() -> Div {
 }
 
 impl Reader {
-    fn toolbar(&self, cx: &Context<Self>, wide: bool) -> Div {
+    fn toolbar(&self, cx: &Context<Self>, width: f64) -> Div {
+        let wide = width >= 975.;
+        let compact = width < 760. && self.view.is_some();
+        let gap = if compact { 2. } else { 6. };
+        let tool = |id, title, glyph, action, enabled, cx: &Context<Self>| {
+            button(id, title, glyph, action, enabled, cx)
+                .when(compact, |d| d.min_w(p(28.)).px(p(5.)))
+        };
         let mut bar = row()
             .justify_between()
             .w_full()
             .px(p(PAD))
             .h(p(TOP - 34.))
             .flex_shrink_0();
-        let open = button(
+        let open = tool(
             "open",
-            "打开",
+            if compact { "" } else { "打开" },
             "folder-open",
             Action::Open,
             !self.unavailable,
             cx,
         );
-        let history = button(
+        let history = tool(
             "history",
             if wide || self.view.is_none() {
                 "历史记录"
@@ -115,13 +142,20 @@ impl Reader {
                 .text_color(rgb(BLUE))
         };
         let left = row()
-            .gap(p(6.))
+            .gap(p(gap))
             .child(open)
             .child(
-                button("pages", "目录", "panel-left", Action::Sidebar, true, cx)
-                    .when(self.sidebar, active),
+                tool(
+                    "pages",
+                    if compact { "" } else { "目录" },
+                    "panel-left",
+                    Action::Sidebar,
+                    true,
+                    cx,
+                )
+                .when(self.sidebar, active),
             )
-            .child(button(
+            .child(tool(
                 "copy",
                 if wide { "复制" } else { "" },
                 "copy",
@@ -129,10 +163,21 @@ impl Reader {
                 !self.selection.text.is_empty(),
                 cx,
             ))
-            .child(history);
+            .child(history)
+            .child(
+                tool(
+                    "find",
+                    if wide { "搜索" } else { "" },
+                    "search",
+                    Action::Find,
+                    true,
+                    cx,
+                )
+                .when(self.find.visible, active),
+            );
         let nav = row()
-            .gap(p(6.))
-            .child(button(
+            .gap(p(gap))
+            .child(tool(
                 "prev",
                 "",
                 "chevron-left",
@@ -151,7 +196,7 @@ impl Reader {
                     .mr(p(3.))
                     .child(format!("/  {}", v.count())),
             )
-            .child(button(
+            .child(tool(
                 "next",
                 "",
                 "chevron-right",
@@ -160,8 +205,31 @@ impl Reader {
                 cx,
             ));
         let scale = row()
-            .gap(p(4.))
-            .child(button(
+            .gap(p(gap.min(4.)))
+            .child(tool(
+                "turn-left",
+                "",
+                "rotate-ccw",
+                Action::Rotate {
+                    clockwise: false,
+                    all: false,
+                },
+                true,
+                cx,
+            ))
+            .child(tool(
+                "turn-right",
+                "",
+                "rotate-cw",
+                Action::Rotate {
+                    clockwise: true,
+                    all: false,
+                },
+                true,
+                cx,
+            ))
+            .child(divider())
+            .child(tool(
                 "minus",
                 "",
                 "minus",
@@ -182,7 +250,7 @@ impl Reader {
                     .child(zoom)
                     .on_click(cx.listener(|s, _, w, cx| s.command(Action::Actual, w, cx))),
             )
-            .child(button(
+            .child(tool(
                 "plus",
                 "",
                 "plus",
@@ -191,7 +259,7 @@ impl Reader {
                 cx,
             ))
             .child(
-                button(
+                tool(
                     "fit",
                     if wide { "适合宽度" } else { "" },
                     "maximize",
@@ -202,9 +270,71 @@ impl Reader {
                 .when(v.zoom == Zoom::Width, active),
             )
             .child(divider())
-            .child(button("close", "", "close", Action::Close, true, cx));
+            .child(tool("close", "", "close", Action::Close, true, cx));
         bar = bar.child(left).child(nav).child(scale);
         bar
+    }
+
+    fn search_bar(&self, cx: &Context<Self>) -> Div {
+        let found = !self.find.matches.is_empty();
+        let pages = self.view.as_ref().map_or(0, Layout::count);
+        row()
+            .w_full()
+            .h(p(FIND_HEIGHT))
+            .flex_shrink_0()
+            .px(p(PAD))
+            .pb(p(9.))
+            .gap(p(6.))
+            .justify_end()
+            .child(
+                Input::new(&self.find.input)
+                    .w(p(300.))
+                    .prefix(icon("search", 16.))
+                    .cleanable(true),
+            )
+            .child(
+                button("case", "", "case-sensitive", Action::MatchCase, true, cx).when(
+                    self.find.match_case,
+                    |d| {
+                        d.bg(rgb(0xe0efff))
+                            .border_color(rgb(BLUE))
+                            .text_color(rgb(BLUE))
+                    },
+                ),
+            )
+            .child(
+                div()
+                    .min_w(p(86.))
+                    .text_center()
+                    .text_color(rgb(MUTED))
+                    .text_size(p(13.))
+                    .child(self.find.status(pages)),
+            )
+            .child(button(
+                "prev-hit",
+                "",
+                "chevron-up",
+                Action::FindStep { backwards: true },
+                found,
+                cx,
+            ))
+            .child(button(
+                "next-hit",
+                "",
+                "chevron-down",
+                Action::FindStep { backwards: false },
+                found,
+                cx,
+            ))
+            .child(divider())
+            .child(button(
+                "close-find",
+                "",
+                "close",
+                Action::CloseFind,
+                true,
+                cx,
+            ))
     }
 
     fn empty(&self, cx: &Context<Self>) -> Div {
@@ -289,6 +419,7 @@ impl Reader {
         if let Some(v) = &self.view {
             let i = v.current();
             let size = v.size(i);
+            let angle = v.rotation(i).degrees();
             let detail = if let Some(msg) = &self.problem {
                 msg.clone()
             } else if self.copied {
@@ -316,6 +447,9 @@ impl Reader {
                         .when(wide, |d| {
                             d.child(divider())
                                 .child(format!("{:.0} × {:.0} pt", size.w, size.h))
+                                .when(angle != 0, |row| {
+                                    row.child(divider()).child(format!("旋转 {angle}°"))
+                                })
                         }),
                 )
                 .child(
@@ -383,6 +517,7 @@ impl Render for Reader {
             .text_color(rgb(INK))
             .text_size(p(14.))
             .font_family("Microsoft YaHei UI")
+            .capture_key_down(cx.listener(Self::shortcuts))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::motion))
             .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
@@ -391,7 +526,8 @@ impl Render for Reader {
                 }
             }))
             .child(title)
-            .child(self.toolbar(cx, wide))
+            .child(self.toolbar(cx, num(w.viewport_size().width)))
+            .when(self.find.visible, |d| d.child(self.search_bar(cx)))
             .child(
                 column()
                     .relative()

@@ -35,11 +35,54 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
     assert_eq!(bitmap.bgra.len(), 612 * 792 * 4);
     let offset = (45 * 612 + 52) * 4;
     assert_eq!(&bitmap.bgra[offset..offset + 4], &[193, 100, 18, 255]);
+    let query = |s: &str, match_case| SearchQuery {
+        id: 1,
+        text: s.into(),
+        match_case,
+    };
+    let hits = engine.search(0, &query("A PAGE IS", false), 20)?;
+    assert_eq!(hits.len(), 1);
+    let word = hits[0].boxes[0];
+    assert!((word.left * 612. - 49.).abs() < 2. && (word.top * 792. - 197.).abs() < 3.);
+    assert!(engine.search(0, &query("A PAGE IS", true), 20)?.is_empty());
+    assert_eq!(engine.search(1, &query("阅读", false), 20)?.len(), 2);
+    assert_eq!(engine.search(1, &query("阅读", false), 1)?.len(), 1);
+    assert!(engine.search(3, &query("page", false), 20)?.is_empty());
+    let rotated_hit = engine.search(2, &query("Rotate the page", false), 20)?;
+    assert_eq!(rotated_hit.len(), 1);
+    assert!((rotated_hit[0].boxes[0].left * 680. - 42.).abs() < 3.);
+    for rotation in [Rotation::R90, Rotation::R180, Rotation::R270] {
+        let size = rotation.size(doc.first[0]);
+        let spec = RenderSpec {
+            rotation,
+            w: size.w as u32,
+            h: size.h as u32,
+            ..bitmap.spec
+        };
+        let turned = engine.render(spec)?;
+        let (x, y) = rotation.point(52. / 612., 45. / 792.);
+        let at = ((y * size.h) as usize * spec.w as usize + (x * size.w) as usize) * 4;
+        assert_eq!(&turned.bgra[at..at + 4], &[193, 100, 18, 255]);
+        let pick = |x, y| {
+            let (u, v) = rotation.point(x / 612., y / 792.);
+            Hit { spec, u, v }
+        };
+        let selected = engine.select(Drag {
+            anchor: pick(52., 203.),
+            head: pick(110., 227.),
+        })?;
+        assert!(
+            selected.text.starts_with("A page is a sequence"),
+            "{rotation:?} {selected:?}"
+        );
+        assert_eq!(selected.boxes[0].left, word.left);
+    }
     let empty = engine.render(RenderSpec {
         page: 3,
         w: 460,
         h: 350,
         thumbnail: false,
+        rotation: Rotation::R0,
     })?;
     assert!(!empty.has_text);
     for scale in [1., 1.5, 2.] {

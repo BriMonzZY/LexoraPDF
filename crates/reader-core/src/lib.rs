@@ -40,12 +40,66 @@ impl PageSize {
     }
 }
 
+/// View rotation on top of the PDF's own /Rotate. Page-space annotations
+/// stay in the original cropped view so they survive any number of turns.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rotation {
+    #[default]
+    R0,
+    R90,
+    R180,
+    R270,
+}
+
+impl Rotation {
+    pub fn degrees(self) -> usize {
+        self as usize * 90
+    }
+
+    pub fn turn(self, clockwise: bool) -> Self {
+        let turns = [Self::R0, Self::R90, Self::R180, Self::R270];
+        turns[(self as usize + if clockwise { 1 } else { 3 }) % 4]
+    }
+
+    pub fn size(self, size: PageSize) -> PageSize {
+        match self {
+            Self::R90 | Self::R270 => PageSize {
+                w: size.h,
+                h: size.w,
+            },
+            _ => size,
+        }
+    }
+
+    pub fn point(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::R0 => (x, y),
+            Self::R90 => (1. - y, x),
+            Self::R180 => (1. - x, 1. - y),
+            Self::R270 => (y, 1. - x),
+        }
+    }
+
+    pub fn highlight(self, rect: Highlight) -> Highlight {
+        let (x, y) = self.point(rect.left, rect.top);
+        let (u, v) = self.point(rect.right, rect.bottom);
+        Highlight {
+            page: rect.page,
+            left: x.min(u),
+            top: y.min(v),
+            right: x.max(u),
+            bottom: y.max(v),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RenderSpec {
     pub page: usize,
     pub w: u32,
     pub h: u32,
     pub thumbnail: bool,
+    pub rotation: Rotation,
 }
 
 impl RenderSpec {
@@ -61,6 +115,7 @@ impl RenderSpec {
                 w: (w * factor).floor().max(1.) as u32,
                 h: (h * factor).floor().max(1.) as u32,
                 thumbnail,
+                rotation: Rotation::R0,
             },
             factor < 1.,
         )
@@ -111,6 +166,13 @@ pub struct Highlight {
 #[derive(Debug, Default)]
 pub struct Selection {
     pub text: String,
+    pub boxes: Vec<Highlight>,
+}
+
+/// One occurrence can span multiple lines or text runs.
+#[derive(Debug)]
+pub struct SearchMatch {
+    pub page: usize,
     pub boxes: Vec<Highlight>,
 }
 

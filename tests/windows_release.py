@@ -195,6 +195,27 @@ try:
     w.PostMessage(h, c.WM_KEYDOWN, c.VK_HOME, 1)
     w.PostMessage(h, c.WM_KEYUP, c.VK_HOME, 0xC0000001)
     time.sleep(0.25)
+    # Exercise the shipped build as well. The driver builds assert the
+    # individual result indices, rotations and selection rectangles.
+    if width >= 975:
+        click(370, 58)
+        time.sleep(0.25)
+        for ch in "screen":
+            w.PostMessage(h, c.WM_CHAR, ord(ch), 1)
+            time.sleep(0.035)
+        time.sleep(1.8)
+        click(width - 122, 101)  # previous result
+        time.sleep(0.35)
+        click(width - 321, 58)  # turn right
+        time.sleep(0.35)
+        click(width - 359, 58)  # turn left
+        time.sleep(0.35)
+        click(width - 82, 101)  # next result
+        time.sleep(0.35)
+        click(width - 29, 101)  # close find bar
+        time.sleep(0.25)
+        assert process.poll() is None and not user.IsHungAppWindow(h)
+        print("Release window responsive after search/rotation inputs", flush=True)
     for key in [c.VK_NEXT] * 36 + [c.VK_END, c.VK_HOME]:
         w.PostMessage(h, c.WM_KEYDOWN, key, 1)
         w.PostMessage(h, c.WM_KEYUP, key, 0xC0000001)

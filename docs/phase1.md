@@ -6,7 +6,10 @@
 
 | 测试项 | 操作与结果 |
 | --- | --- |
-| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，13 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 工作区 | `cargo fmt --all --check` 与 Clippy 严格检查通过，16 项 Rust 测试全部通过。Release 构建和离线打包成功。 |
+| 页面旋转 | 在窗口中顺时针旋转整份文档，再单独逆时针转回首页。转动后的拖选和原方向拖选都选中 53 个字符、两行文字，选区随页面复位，书签可跳至仍然旋转的第 3 页。检查了文档字节和修改时间，均未改变。引擎测试另核对 90°、180°、270° 下的位图、文字和坐标。 |
+| 搜索 | 在四页样本中搜索“阅读”命中两处。翻到第二处再旋转，文字与高亮仍然重合。搜索“PAGE”命中四处，可跨页向前、向后循环。开启大小写匹配后结果为零。检查了快捷键、按钮和 650 × 430 窗口。 |
+| 长文档搜索 | 将正在搜索的“e”替换为“screen”，600 页各命中一处。Shift + Enter 从首条回到第 600 条，Enter 返回第一条。再次更换查询后按 Esc 取消，未再收到结果跳转，按 Page Down 正常翻到第 2 页。 |
 | 打开 | 调试版通过命令行打开英文路径。发布版通过 Windows 文件对话框打开中文路径的 600 页 PDF。核对了文档句柄、窗口标题和进程映射的 DLL 路径。文件长度与修改时间保持不变。 |
 | 历史记录 | 分别启动阅读器打开三个 PDF 和一个无效文件，数据库中只有三个成功打开的路径。从欢迎页重开第二个文件后，记录置顶且没有重复。便携版另经系统文件对话框打开长文档，通过独立只读连接验证写入并点击垃圾桶删除。 |
 | 删除记录 | 删除中间一条、取消批量清空、重启后检查余下的两条，再确认清空，数据库中记录数变为零。比对三个 PDF 的原始字节和修改时间，均未改变。 |
@@ -24,22 +27,27 @@
 
 | 场景 | 首张位图到达 | 位图缓存峰值 | 进程峰值工作集 | 释放图像数 |
 | --- | ---: | ---: | ---: | ---: |
-| GPUI 调试驱动，4 页交互 | 55 ms | 39.59 MiB | 375.13 MiB | 15 |
-| GPUI 调试驱动，4 页三级书签 | 58 ms | 26.74 MiB | 275.94 MiB | 0 |
-| GPUI 调试驱动，历史记录重开和单条删除 | 28 ms | 23.40 MiB | 268.34 MiB | 0 |
-| GPUI 调试驱动，600 页压力测试 | 50 ms | 69.69 MiB | 446.33 MiB | 76 |
-| GPUI 调试驱动，600 页缩略图滚动及跳转 | 60 ms | 48.59 MiB | 282.41 MiB | 2 |
-| GPUI 调试驱动，600 条书签滚动及跳转 | 54 ms | 31.00 MiB | 202.80 MiB | 2 |
-| Release 测试驱动，历史记录重开和单条删除 | 23 ms | 23.40 MiB | 204.70 MiB | 0 |
-| Release 测试驱动，4 页三级书签 | 40 ms | 26.74 MiB | 208.39 MiB | 0 |
-| Release 测试驱动，600 条书签滚动及跳转 | 39 ms | 31.00 MiB | 187.36 MiB | 2 |
-| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 517.93 MiB | 未埋点 |
+| GPUI 调试驱动，4 页交互 | 63 ms | 39.59 MiB | 318.88 MiB | 15 |
+| GPUI 调试驱动，4 页三级书签 | 61 ms | 26.74 MiB | 230.81 MiB | 0 |
+| GPUI 调试驱动，历史记录重开和单条删除 | 61 ms | 23.40 MiB | 223.05 MiB | 0 |
+| GPUI 调试驱动，600 页压力测试 | 63 ms | 69.69 MiB | 349.62 MiB | 76 |
+| GPUI 调试驱动，600 页缩略图滚动及跳转 | 66 ms | 46.19 MiB | 238.88 MiB | 2 |
+| GPUI 调试驱动，600 条书签滚动及跳转 | 59 ms | 31.00 MiB | 204.77 MiB | 2 |
+| GPUI 调试驱动，中英文搜索和单页旋转 | 70 ms | 26.74 MiB | 233.24 MiB | 4 |
+| GPUI 调试驱动，整份旋转和拖选 | 61 ms | 26.77 MiB | 282.23 MiB | 8 |
+| GPUI 调试驱动，600 页搜索 | 72 ms | 31.53 MiB | 215.32 MiB | 4 |
+| Release 测试驱动，中英文搜索和单页旋转 | 33 ms | 26.74 MiB | 218.71 MiB | 4 |
+| Release 测试驱动，整份旋转和拖选 | 36 ms | 26.77 MiB | 215.62 MiB | 8 |
+| Release 测试驱动，600 页搜索 | 36 ms | 31.53 MiB | 199.98 MiB | 4 |
+| 便携 Release，原生文件对话框及窗口消息 | 未埋点 | 未埋点 | 515.79 MiB | 未埋点 |
 
 每项记录最后一次本机运行。调试驱动和发布版的输入速度、操作序列和截图开销不同，不宜据此比较两种构建的性能。600 页样本由同一页版式重复生成，页号不同，便于复现快速翻页和缓存淘汰，不能代表大型扫描件或复杂工程图纸。
 
 首张位图耗时从发起打开请求算到窗口接收第一张正文位图，未计入进程启动和最终屏幕呈现。缓存只统计保留的 BGRA 字节数。进程工作集由 Windows 统计，包含渲染中的临时缓冲和框架等开销。释放计数为缓存移除旧图并向 GPUI 请求释放的次数，不代表显存已同步归还。
 
 ## 窗口截图
+
+[中文搜索](phase1/search.png) · [旋转后高亮](phase1/rotate.png) · [旋转后拖选](phase1/rotated-selection.png) · [第 600 条匹配](phase1/search-600.png)
 
 [历史记录](phase1/history.png) · [确认清空](phase1/history-confirm.png) · [长列表和失效路径](phase1/history-missing.png)
 
@@ -64,6 +72,8 @@ cargo build --locked --features ui-test
 python tests/window_smoke.py
 python tests/window_smoke.py --history
 python tests/window_smoke.py --bookmarks
+python tests/window_smoke.py --search
+python tests/window_smoke.py --long-search
 python tests/window_smoke.py --stress
 .\packaging\windows\build.ps1 -Offline
 python tests/windows_release.py
@@ -73,13 +83,15 @@ python tests/windows_release.py
 
 所有窗口测试仅为本次启动的进程设置独立的 `LOCALAPPDATA`。历史记录测试使用 `target` 下的临时目录，便携版测试使用 `target/release-user`，不改动真实用户的历史记录。
 
-在同一台机器上使用带测试驱动的独立 Release 构建，重复验证历史记录、书签和长文档。下面的命令把测试程序留在 `target/optimized-test`，再恢复普通 Release 构建。便携包不包含测试驱动。
+在同一台机器上使用带测试驱动的独立 Release 构建，重复验证旋转、搜索和长文档。下面的命令把测试程序留在 `target/optimized-test`，再恢复普通 Release 构建。便携包不包含测试驱动。
 
 ```powershell
 cargo build --release --locked --bin pdf-reader --features ui-test,gpui-kit/driver-in-release
 New-Item -ItemType Directory -Force -Path target/optimized-test | Out-Null
 Copy-Item -LiteralPath 'target/release/pdf-reader.exe','target/release/pdfium.dll' -Destination target/optimized-test
 cargo build --release --locked --bin pdf-reader
+python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --search
+python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --long-search
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --history
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --bookmarks
 python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --stress
@@ -87,6 +99,8 @@ python tests/window_smoke.py --exe target/optimized-test/pdf-reader.exe --stress
 
 ## 验证边界
 
-便携版完成了原生文件打开、历史记录新增和单条删除、目录操作、翻页和缩放，退出码为 0。退出后复查测试数据库，记录数仍为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。书签跳转和高亮由调试版及独立 Release 测试版的窗口日志、截图核验。两版的折叠、跳到第 2 页、页内定位、无书签、跳到第 599 页、缩略图独立滚动和末页共 7 张截图逐字节一致。
+便携版通过系统对话框打开 600 页文档，验证历史记录写入和单条删除。向该窗口发送目录、搜索、旋转、翻页和缩放操作后，窗口保持响应，退出码为 0。退出后复查测试数据库，记录数仍为 0，SQLite 完整性检查通过。系统接口无法读取窗口像素，脚本跳过了便携版的书签行背景色断言。
+
+搜索结果、旋转方向、选区和跳转通过带驱动的实际窗口日志和截图核验。调试版与独立 Release 测试版的 10 张新截图中，中文搜索、旋转高亮、跨页跳转、大小写匹配、窄窗口、关闭搜索、旋转后的书签跳转和第 600 条匹配共 8 张逐字节一致。另两张拖选和转回原方向的截图经逐像素比较，差异仅在左侧缩略图区域，各颜色通道的最大差值为 2（范围 0 至 255）。正文和选区像素完全一致。
 
 实际窗口测试使用 175% 显示缩放。100% 和 150% 的坐标换算由自动化测试覆盖，尚未在这两档系统缩放下重新运行桌面窗口。选区原文和高亮经过断言和截图核对，未对系统剪贴板进行回读。未在无开发环境的干净机器上验证安装，也未对 GPU 显存或长期运行作专项测试。

@@ -322,12 +322,145 @@ def bookmarks():
     assert "bookmarks=0" in trace and "current_page=2" in trace
 
 
-def stress():
+def search():
+    before = (BOOKMARKS.read_bytes(), BOOKMARKS.stat().st_mtime_ns)
+    trace = run(
+        "search",
+        BOOKMARKS,
+        [
+            "key ctrl-f",
+            "wait 160",
+            "type 阅读",
+            "wait 600",
+            "screenshot target/search.png",
+            "key enter",
+            "wait 200",
+            "key ctrl-r",
+            "wait 450",
+            "screenshot target/rotate.png",
+            "key enter",  # document focus after rotation
+            "wait 180",
+            "key shift-f3",
+            "wait 160",
+            "key f3",
+            "wait 160",
+            "key shift-enter",
+            "wait 200",
+            "key ctrl-shift-r",
+            "wait 300",
+            "key ctrl-f",
+            "wait 150",
+            "type PAGE",
+            "wait 450",
+            "key shift-enter",
+            "wait 350",
+            "screenshot target/search-last.png",
+            "key f3",
+            "wait 250",
+            "click 893 101",
+            "wait 400",
+            "screenshot target/search-case.png",
+            "resize 650 430",
+            "wait 350",
+            "screenshot target/search-narrow.png",
+            "key escape",
+            "wait 300",
+            "screenshot target/search-closed.png",
+        ],
+    )
+    assert "search_done=2 pages=4 errors=0 case=false" in trace
+    assert "rotation=R90 page=2 all=false" in trace
+    assert "rotation=R0 page=2 all=false" in trace
+    assert "search_done=4 pages=4 errors=0 case=false" in trace
+    assert "search_done=0 pages=4 errors=0 case=true" in trace
+    assert re.findall(r"search_result=(\d+) page=(\d+)", trace) == [
+        ("1", "2"), ("2", "2"), ("1", "2"), ("2", "2"), ("1", "2"), ("2", "2"),
+        ("1", "1"), ("4", "3"), ("1", "1"),
+    ]
+    assert "search_closed" in trace
+
+    trace = run(
+        "turns",
+        BOOKMARKS,
+        [
+            "click 819 58 mods=shift",
+            "wait 550",
+            # The same two endpoints as smoke(), turned around the page centre.
+            "drag 906 169 to 874 257 duration=240",
+            "wait 300",
+            "screenshot target/rotated-selection.png",
+            "click 780 58",
+            "wait 350",
+            "screenshot target/turned-back.png",
+            "click 370 58",
+            "wait 150",
+            "type 阅读",
+            "wait 550",
+            "click 1058 101",
+            "wait 220",
+            "click 1018 101",
+            "wait 220",
+            "click 1111 101",
+            "wait 200",
+            "click 130 106",
+            "wait 350",
+            "click 110 388",
+            "wait 350",
+            "screenshot target/turned-bookmark.png",
+        ],
+    )
+    assert "rotation=R90 page=1 all=true" in trace
+    assert "selected=53 rects=2" in trace
+    assert "rotation=R0 page=1 all=false" in trace
+    assert re.findall(r"search_result=(\d+) page=2", trace) == ["1", "2", "1"]
+    assert "search_closed" in trace and "current_page=3" in trace
+    assert before == (BOOKMARKS.read_bytes(), BOOKMARKS.stat().st_mtime_ns)
+
+
+def stress_file():
     doc = TARGET / "长文档 600.pdf"
     if not doc.exists() or b"/Outlines" not in doc.read_bytes():
         subprocess.run(
             [sys.executable, str(FIXTURE.with_name("make.py")), "--stress"], check=True
         )
+    return doc
+
+
+def long_search():
+    trace = run(
+        "long-search",
+        stress_file(),
+        [
+            "key ctrl-f",
+            "wait 200",
+            "type e",
+            "wait 230",
+            "key ctrl-a",
+            "type screen",
+            "wait 4200",
+            "key shift-enter",
+            "wait 550",
+            "screenshot target/search-600.png",
+            "key enter",
+            "wait 300",
+            "key ctrl-a",
+            "type missing-text",
+            "wait 200",
+            "key escape",
+            "wait 350",
+            "key pagedown",
+            "wait 350",
+        ],
+    )
+    assert "search_done=600 pages=600 errors=0" in trace
+    assert "search_result=600 page=600" in trace
+    assert re.findall(r"current_page=(\d+)", trace)[-3:] == ["600", "1", "2"]
+    assert "search_closed" in trace
+    assert "search_" not in trace.split("search_closed")[-1]
+
+
+def stress():
+    doc = stress_file()
     trace = run(
         "stress",
         doc,
@@ -410,6 +543,10 @@ if __name__ == "__main__":
         "--bookmarks", action="store_const", const=bookmarks, dest="suite"
     )
     suite.add_argument("--history", action="store_const", const=history, dest="suite")
+    suite.add_argument("--search", action="store_const", const=search, dest="suite")
+    suite.add_argument(
+        "--long-search", action="store_const", const=long_search, dest="suite"
+    )
     args = ap.parse_args()
     EXE = args.exe.resolve()
     (args.suite or smoke)()
