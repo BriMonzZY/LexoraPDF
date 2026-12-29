@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>LexoraPDF</title>
-  <rect width="128" height="128" rx="27" fill="#102F58"/>
-  <path fill="#FFFFFF" d="M14 44C18 41 22 39.5 26 38.5C30 37.5 35 37 40 37C50 37 59 41 62 47V101C53 90 29 89 14 98Z"/>
-  <path fill="#FF501F" d="M26 38.5C30 37.5 35 37 40 37V59L33 53L26 59Z"/>
-  <path fill="#14ACF5" d="M66 101C76 90 99 89 114 98V45C107 40.5 98 39 90 39L72 61Z"/>
-  <path fill="#FFFFFF" d="M66 101V69C66 53 72 44 82 36C93 27 104 22 114 24C104 28 100 40 96 53C90 73 71 73 66 101Z"/>
+  <rect width="128" height="128" rx="28" fill="#1458DB"/>
+  <rect x="46" y="18" width="60" height="76" rx="9" fill="#5291F5"/>
+  <path d="M31 32 H66 L86 52 V101 A9 9 0 0 1 77 110 H31 A9 9 0 0 1 22 101 V41 A9 9 0 0 1 31 32 Z" fill="#FFFFFF"/>
+  <path d="M66 32 V47 A5 5 0 0 0 71 52 H86 Z" fill="#BBD8FF"/>
+  <rect x="33" y="61" width="31" height="7.5" rx="3.75" fill="#CBD9EB"/>
+  <rect x="33" y="75" width="30" height="7.5" rx="3.75" fill="#1499FF"/>
+  <rect x="33" y="89" width="23" height="7.5" rx="3.75" fill="#CBD9EB"/>
+  <path d="M74.5 69.25 Q74.5 78.75 84 78.75 Q74.5 78.75 74.5 88.25 Q74.5 78.75 65 78.75 Q74.5 78.75 74.5 69.25 Z" fill="#FFA414"/>
 </svg>
