@@ -143,11 +143,32 @@ def smoke():
 
 
 def translation():
+    from chat_fixture import MODEL, TOKEN, assert_request, local_chat
+
     def scenario(name, doc, commands, **options):
         before = doc.read_bytes(), doc.stat().st_mtime_ns
-        trace = run(
-            name, doc, commands, options={"LEXORA_TEST_CLIPBOARD": "1", **options}
-        )
+        with local_chat(slow_first=options.pop("slow_first", False)) as server:
+            trace = run(
+                name, doc,
+                [
+                    "click id:translation-settings",
+                    "click id:base-url", "key ctrl-a", f"type {server.base_url}/",
+                    "click id:model", "key ctrl-a", f"type {MODEL}",
+                    "click id:api-key", f"type {TOKEN}",
+                    "click id:save-settings", "wait 250",
+                    *commands,
+                ],
+                options={"LEXORA_TEST_CLIPBOARD": "1", **server.env, **options},
+            )
+            assert len(server.calls) == trace.count("translation_request="), name
+            for request in server.calls:
+                assert_request(request)
+            if name == "translation":
+                assert len(server.calls) == 1
+                assert assert_request(server.calls[0]).splitlines() == [
+                    "A page is a sequence of small decisions.",
+                    "Each line gives the eye a place to land.",
+                ]
         assert before == (doc.read_bytes(), doc.stat().st_mtime_ns)
         replies = [
             json.loads(line)
@@ -248,7 +269,7 @@ def translation():
             "wait 450",
             "find id:translation-popup",
         ],
-        LEXORA_TEST_SLOW_FIRST="1",
+        slow_first=True,
     )
     assert [len(m) for m in found] == [1, 1, 1, 0, 1, 0, 0, 0], found
     assert "正在" in found[0][0]["label"] and "正在" in found[4][0]["label"]
@@ -377,6 +398,10 @@ def translation():
             "find id:translation-popup",
             "key escape",
             "key escape",
+            "click id:translation-settings",
+            "click id:target-en",
+            "click id:save-settings",
+            "wait 250",
             "key pagedown",
             "wait 300",
             "drag 355 337 to 492 379",

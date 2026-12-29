@@ -1,6 +1,16 @@
 # LexoraPDF · Windows x64
 
-将压缩包解压到本地，保留同目录下的 `LexoraPDF.exe` 和 `pdfium.dll`。双击程序后按 Ctrl + O，或将 `example.pdf` 拖入窗口。程序离线运行，以只读方式打开文件。运行环境需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+将压缩包解压到本地，保留同目录下的 `LexoraPDF.exe` 和 `pdfium.dll`。双击程序后按 Ctrl + O，或将 `example.pdf` 拖入窗口。阅读支持离线使用，原 PDF 始终只读。运行环境需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+
+## 划词翻译
+
+点击工具栏齿轮或按 Ctrl + 逗号打开“翻译设置”。填写兼容 OpenAI Chat Completions 的 HTTPS 根地址、模型和自己的 API Key，选择语言后保存。默认预填 DeepSeek 的地址与模型，不含密钥。“测试连接”只发送固定短句，可能计费，成功后显示完整请求的延迟（毫秒）。
+
+划词翻译默认关闭。开启后，拖选或双击文字，在松开左键时将选文发送给所配置的服务商，可能产生费用。敏感文档请保持关闭。Ctrl + C 复制原文，浮窗中的“复制译文”复制翻译结果。按 Esc 可关闭浮窗。
+
+API Key 默认仅在当前进程中使用。勾选“记住密钥”并保存后，Windows DPAPI 为当前用户加密密钥，密文存放在 `%LOCALAPPDATA%\LexoraPDF\credentials`。更换服务地址需重新输入密钥。要清除密钥，请在翻译设置里点击“删除密钥”并确认。清空阅读历史不会删除翻译设置。
+
+## 阅读操作
 
 用 Page Up / Page Down 翻页，Ctrl + G 输入页码，回车跳转。滚轮连续滚动，Ctrl + 滚轮缩放，Ctrl + 2 适合宽度，Ctrl + 0 恢复 100%。左键拖选，Ctrl + C 复制，Esc 清除选区。没有文字层的页面只能查看。
 

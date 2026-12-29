@@ -18,7 +18,14 @@ reader-store = { path = "crates/reader-store" }
 rusqlite = { version = "0.38", features = ["bundled"] }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 image = { version = "0.25", default-features = false }
-tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+url = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+tempfile = "3"
 pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_7881", "thread_safe"] }
 anyhow = "1"
 

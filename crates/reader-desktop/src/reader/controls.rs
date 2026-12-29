@@ -15,6 +15,7 @@ fn copy_text(text: &str, cx: &App) {
 pub(super) enum Action {
     Open,
     History,
+    Settings,
     Find,
     CloseFind,
     MatchCase,
@@ -85,6 +86,7 @@ impl Reader {
         match action {
             Open => self.choose(w, cx),
             History => self.toggle_history(w, cx),
+            Settings => self.open_settings(false, w, cx),
             Find => self.find.show(w, cx),
             CloseFind => self.find.close(w, cx),
             MatchCase => {
@@ -156,10 +158,22 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         use self::Action::*;
+        let k = &event.keystroke;
+        if self.settings.visible() {
+            if k.key == "escape" {
+                self.close_settings(w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if k.modifiers.control && k.key == "," {
+            self.command(Settings, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.view.is_none() || self.history.visible {
             return;
         }
-        let k = &event.keystroke;
         let action = match k.key.as_str() {
             "f" if k.modifiers.control => Find,
             "r" if k.modifiers.control => Rotate {
@@ -183,6 +197,9 @@ impl Reader {
     }
 
     pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.visible() {
+            return;
+        }
         use self::Action::*;
         let k = &event.keystroke;
         let key = k.key.as_str();

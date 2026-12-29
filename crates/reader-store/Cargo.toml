@@ -9,4 +9,4 @@ anyhow.workspace = true
 reader-app.workspace = true
 reader-core.workspace = true
 rusqlite.workspace = true
-tempfile = "3"
+tempfile.workspace = true

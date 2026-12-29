@@ -16,6 +16,10 @@ impl Reader {
     ) {
         w.focus(&self.focus, cx);
         self.history.hide();
+        if enabled && !self.settings.active.ready() {
+            self.open_settings(true, w, cx);
+            return;
+        }
         self.auto_translate = enabled;
         if !enabled {
             self.dismiss_translation();
@@ -36,20 +40,6 @@ impl Reader {
             && !self.selection.boxes.is_empty()
     }
 
-    fn target_language(&self) -> (&'static str, &'static str) {
-        if self
-            .selection
-            .text
-            .chars()
-            .take(128)
-            .any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
-        {
-            ("en", "英语")
-        } else {
-            ("zh-Hans", "简体中文")
-        }
-    }
-
     pub(super) fn translate_selection(&mut self) {
         if !self.auto_translate
             || !self.selection_ready()
@@ -61,9 +51,7 @@ impl Reader {
         self.translation_copied = false;
         let input = Input {
             text: self.selection.text.as_str().into(),
-            profile: "offline-demo",
-            source: "auto",
-            target: self.target_language().0,
+            profile: self.settings.active.profile().clone(),
         };
         if let Some(job) = self.translation.begin(self.session, self.revision, input) {
             let id = job.id;
@@ -72,9 +60,13 @@ impl Reader {
                 "translation_request={} revision={}",
                 id.request, id.revision
             );
-            if self.commands.translate.try_send(job).is_err() {
+            if let Err(error) = self
+                .commands
+                .translate
+                .selection(&job, &self.settings.active)
+            {
                 // A busy or unavailable queue must not block the window.
-                self.translation.finish(id, None);
+                self.translation.finish(id, Err(error));
             }
         } else {
             #[cfg(feature = "ui-test")]
@@ -95,9 +87,9 @@ impl Reader {
         let state = self.translation.state();
         let ready = matches!(state, TranslationState::Ready(_));
         let text: SharedString = match state {
-            TranslationState::Pending(_) => "正在生成模拟译文…".into(),
+            TranslationState::Pending(_) => "正在翻译…".into(),
             TranslationState::Ready(text) => text.to_string().into(),
-            TranslationState::Failed => "翻译暂时不可用，请重试。".into(),
+            TranslationState::Failed(error) => error.message().into(),
             TranslationState::Closed => return None,
         };
         // Measure with the same font and wrapping width that the body uses.
@@ -134,9 +126,10 @@ impl Reader {
             .text_size(p(13.))
             .child(icon("languages", 18.).text_color(rgb(BLUE)))
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.target_language().1),
+                div().font_weight(FontWeight::SEMIBOLD).child(
+                    reader_app::settings::language(&self.settings.active.profile().target)
+                        .unwrap_or("译文"),
+                ),
             )
             .child(
                 div()
@@ -146,7 +139,7 @@ impl Reader {
                     .bg(rgb(0xe9f3ff))
                     .text_color(rgb(0x135fae))
                     .text_size(p(11.))
-                    .child("模拟译文"),
+                    .child("AI 翻译"),
             )
             .child(div().flex_1())
             .when(ready, |d| {
@@ -173,15 +166,22 @@ impl Reader {
                     .test_support(),
                 )
             })
-            .when(matches!(state, TranslationState::Failed), |d| {
-                d.child(button(
-                    "retry-translation",
-                    "重试",
-                    "",
-                    Action::RetryTranslation,
-                    true,
-                    cx,
-                ))
+            .when(matches!(state, TranslationState::Failed(_)), |d| {
+                d.child(
+                    button("fix-translation", "设置", "", Action::Settings, true, cx)
+                        .test_support(),
+                )
+                .child(
+                    button(
+                        "retry-translation",
+                        "重试",
+                        "",
+                        Action::RetryTranslation,
+                        true,
+                        cx,
+                    )
+                    .test_support(),
+                )
             })
             .child(
                 button(
@@ -225,7 +225,7 @@ impl Reader {
             column()
                 .id("translation-popup")
                 .role(Role::Dialog)
-                .aria_label("模拟译文")
+                .aria_label("AI 翻译")
                 .absolute()
                 .left(p(r.x))
                 .top(p(r.y))

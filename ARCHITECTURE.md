@@ -2,7 +2,7 @@
 
 *方案三 · Rust + GPUI Kit + PDFium + Tokio + SQLite · 首版目标架构*
 
-第一阶段已实现 Windows 原生阅读、书签目录、全文搜索、页面旋转和阅读进度恢复。第二阶段已接通文字选择、顶栏划词翻译开关、异步模拟译文浮窗和会话缓存。当前版本只在本机生成示例，后文的联网模型、全文翻译和译文持久化属于后续规划。启动方式见 [README](README.md)，实测记录见 [第一阶段](docs/phase1.md) 和 [第二阶段](docs/phase2.md)。
+[第一阶段](docs/phase1.md) 已实现 Windows 原生阅读、书签目录、全文搜索、页面旋转和阅读进度恢复。[第二阶段](docs/phase2.md) 接通文字选择、浮窗和会话缓存。[第三阶段](docs/phase3.md) 已用真实 Chat Completions 服务替换模拟译文，并实现模型、语言、API Key 配置、连接测试及可选的 Windows DPAPI 密钥保护。全文翻译、译文持久化和断点续译仍属后续规划。启动方式见 [README](README.md)。
 
 LexoraPDF 是一个 Windows 原生桌面应用。**没有 API Key 也能离线阅读**。用户开启「划词翻译」后，应用自动翻译新选中的文字。用户确认全文翻译后，应用在后台逐页提取文字，右栏随翻译进度显示译文。原 PDF 始终只读。
 
@@ -147,7 +147,11 @@ LexoraPDF/
 
 ### 两种翻译共享一个服务接口
 
-设置页提供 API 根地址、模型、API Key、源语言和目标语言。默认自动识别源语言，目标语言可选简体中文。首版实现 [OpenAI Chat Completions 兼容接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。例如根地址 `https://api.openai.com/v1`，适配器只追加一次 `/chat/completions`。其他认证或协议由独立适配器处理。测试连接前提示可能消耗额度，仅发送固定短句。
+设置页提供 API 根地址、模型、API Key、源语言和目标语言。默认自动识别源语言，目标语言可选简体中文。首版实现 [OpenAI Chat Completions 兼容接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。例如根地址 `https://api.openai.com/v1`，适配器只追加一次 `/chat/completions`。其他认证或协议由独立适配器处理。连接测试成功后显示调用延迟，单位为毫秒。计时从后台开始调用服务到完整回复通过校验，不包含排队和界面刷新时间。
+
+当前实现中，[设置窗口](crates/reader-desktop/src/reader/settings.rs) 和 [应用配置](crates/reader-app/src/settings.rs) 分开管理草稿和已生效的配置。测试使用草稿，只提交固定的 `Hello, world!` 和翻译指令，不会修改当前配置。保存后按规范化根地址、模型、源语言和目标语言冻结配置。切换或关闭文档、保存配置都会清除当前划词缓存。凭据在提交时单独与请求配对，不参与缓存。
+
+[翻译调度](crates/reader-app/src/translation.rs) 允许两条在途请求，已关闭的排队选区会被跳过。当前阶段没有全文队列。选文上限为 64 KiB，响应上限为 1 MiB，连接超时 10 秒，单次请求总超时 45 秒。[适配器](crates/reader-ai/src/lib.rs) 禁止重定向和自动重试，只接收完整的非空文本并检查拒答、结束原因和可用的 token 用量。错误按类别提示，原始服务端报错不会直接展示。
 
 | 策略 | 划词翻译 | 全文翻译 |
 | --- | --- | --- |
@@ -170,7 +174,9 @@ LexoraPDF/
 
 窗口保存视口横向中心和顶部阅读边距相对当前页的位置。缩放字段为空时表示适合宽度，每页一个字节记录用户追加的四分之一圈数。浏览期间最多每 500 毫秒向存储线程提交一次更新，切换或退出时立即排入最终写入。进度写入按打开时的历史编号核对，过期写入不会复活已删除的记录。单条删除按编号定位，批量删除以确认时的最大编号为界。最后一条相同指纹的记录被删除后，同时清理相应进度。
 
-`reader-store` 在专用线程内使用 [`rusqlite::Connection`](https://docs.rs/rusqlite/latest/rusqlite/struct.Connection.html)。启动时按版本迁移数据库。默认只保存恢复所需的元数据和译文，重新打开原文件时再提取尚未完成的原文。
+数据库版本 3 新增单条活动配置 `profiles`，记录服务根地址、模型、源语言、目标语言和可选密文文件名。当前协议固定为 Chat Completions。选择记住时，[凭据模块](crates/reader-ai/src/credentials.rs) 使用规范化根地址作为 DPAPI 附加熵，将密文写入用户数据目录下的 `credentials`。存储线程先创建新密文，再用短事务替换凭据引用，提交后删除旧密文。仅本次使用时凭据引用为空。删除密钥会同时关闭划词翻译，清空历史不会删除翻译配置。
+
+`reader-store` 在专用线程内使用 [`rusqlite::Connection`](https://docs.rs/rusqlite/latest/rusqlite/struct.Connection.html)。启动时按版本迁移数据库。下表的 `jobs`、`job_pages` 和 `blocks` 为全文翻译的规划表，当前版本没有持久化原文或译文。
 
 | 表 | 主键 | 保存的内容 |
 | --- | --- | --- |
@@ -220,7 +226,7 @@ LexoraPDF/
 
 ## 八、开发顺序与验收
 
-**先完成一条可验证的阅读路径。** 打开真实双栏 PDF，放大页面，开启划词翻译并跨行选中一句，松开左键后在原句旁自动显示模拟译文。优先验证原生选区、缩放和事件传递，再引入真实模型和持久化。
+前三个阶段已完成。当前可打开示例 PDF，配置服务后开启划词翻译，跨行选中一句，松开左键后在原句旁查看模型返回的译文。验收脚本使用隔离的本机 HTTPS 服务检查请求，再单独启动正式版验证真实模型。
 
 | 阶段 | 交付与通过条件 |
 | --- | --- |

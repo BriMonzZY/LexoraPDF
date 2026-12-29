@@ -8,3 +8,5 @@ publish.workspace = true
 reader-core.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
+url.workspace = true
+zeroize.workspace = true

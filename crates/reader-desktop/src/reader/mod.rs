@@ -5,6 +5,7 @@ mod directory;
 mod find;
 mod history;
 mod progress;
+mod settings;
 mod translation;
 mod ui;
 
@@ -89,6 +90,7 @@ enum Gesture {
 pub struct Reader {
     commands: Commands,
     history: history::Panel,
+    settings: settings::Panel,
     find: find::Panel,
     session: u64,
     file: Option<PathBuf>,
@@ -134,6 +136,7 @@ impl Reader {
         commands: Commands,
         mut updates: Updates,
         history: History,
+        preferences: reader_app::settings::Preferences,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -201,6 +204,7 @@ impl Reader {
         let mut s = Self {
             commands,
             history: history::Panel::new(history),
+            settings: settings::Panel::new(preferences, window, cx),
             find: find::Panel::new(window, cx),
             session: 0,
             file: None,
@@ -397,7 +401,7 @@ impl Reader {
             }
             Event::SelectionTranslated(key, result) => {
                 let accepted =
-                    key.revision == self.revision && self.translation.finish(key, result.ok());
+                    key.revision == self.revision && self.translation.finish(key, result);
                 #[cfg(feature = "ui-test")]
                 eprintln!("translation_reply={} accepted={accepted}", key.request);
                 if !accepted {

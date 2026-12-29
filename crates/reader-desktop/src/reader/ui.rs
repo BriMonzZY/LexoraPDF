@@ -25,6 +25,7 @@ pub(super) fn button(
     let tip = match action {
         Action::Open => "打开 PDF  ·  Ctrl + O",
         Action::History => "历史记录  ·  Ctrl + H",
+        Action::Settings => "翻译设置  ·  Ctrl + ,",
         Action::Find => "搜索文档  ·  Ctrl + F",
         Action::CloseFind => "关闭搜索  ·  Esc",
         Action::MatchCase => "区分大小写",
@@ -94,11 +95,11 @@ fn divider() -> Div {
 impl Reader {
     fn toolbar(&self, cx: &Context<Self>, width: f64) -> Div {
         let wide = width >= 1020.;
-        let compact = width < 760. && self.view.is_some();
+        let compact = width < 810. && self.view.is_some();
         let gap = if compact { 2. } else { 6. };
         let tool = |id, title, glyph, action, enabled, cx: &Context<Self>| {
             button(id, title, glyph, action, enabled, cx)
-                .when(compact, |d| d.min_w(p(28.)).px(p(5.)))
+                .when(compact, |d| d.min_w(p(26.)).px(p(4.)))
         };
         let mut bar = row()
             .justify_between()
@@ -132,9 +133,24 @@ impl Reader {
                 .text_color(rgb(BLUE))
         })
         .test_support();
+        let settings = tool(
+            "translation-settings",
+            if self.view.is_none() {
+                "翻译设置"
+            } else {
+                ""
+            },
+            "settings",
+            Action::Settings,
+            true,
+            cx,
+        )
+        .role(Role::Button)
+        .aria_label("翻译设置")
+        .test_support();
         let Some(v) = &self.view else {
             return bar
-                .child(row().gap(p(6.)).child(open).child(history))
+                .child(row().gap(p(6.)).child(open).child(history).child(settings))
                 .when(self.file.is_some() && !self.unavailable, |d| {
                     d.child(button("close", "关闭", "close", Action::Close, true, cx))
                 });
@@ -173,7 +189,7 @@ impl Reader {
                 .when(self.find.visible, active)
                 .test_support(),
             )
-            .child(divider())
+            .when(!compact, |d| d.child(divider()))
             .child(
                 Switch::new("auto-translate")
                     .label("划词翻译")
@@ -181,9 +197,10 @@ impl Reader {
                     .color(rgb(BLUE))
                     .checked(self.auto_translate)
                     .when(compact, |switch| switch.small())
-                    .tooltip("拖选或双击文字后自动显示模拟译文")
+                    .tooltip("开启后将新选中的文字发给已配置的 AI 服务，可能消耗额度")
                     .on_change(cx.listener(Self::set_auto_translate)),
-            );
+            )
+            .child(settings);
         let nav = row()
             .gap(p(gap))
             .child(tool(
@@ -240,7 +257,7 @@ impl Reader {
                 true,
                 cx,
             ))
-            .child(divider())
+            .when(!compact, |d| d.child(divider()))
             .child(tool(
                 "minus",
                 "",
@@ -281,7 +298,7 @@ impl Reader {
                 )
                 .when(v.zoom == Zoom::Width, active),
             )
-            .child(divider())
+            .when(!compact, |d| d.child(divider()))
             .child(tool("close", "", "close", Action::Close, true, cx));
         bar = bar.child(left).child(nav).child(scale);
         bar
@@ -535,7 +552,9 @@ impl Render for Reader {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::motion))
             .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
-                if let Some(file) = paths.paths().first() {
+                if !s.settings.visible()
+                    && let Some(file) = paths.paths().first()
+                {
                     s.change_file(Some(file.clone()), None, w, cx);
                 }
             }))
@@ -552,5 +571,6 @@ impl Render for Reader {
                     .when(self.history.visible, |d| d.child(self.history_panel(cx))),
             )
             .child(self.status(wide))
+            .children(self.settings_panel(num(w.viewport_size().height) < 600., cx))
     }
 }

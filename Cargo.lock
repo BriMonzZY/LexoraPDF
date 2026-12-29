@@ -6012,7 +6012,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "reader-app",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -6022,6 +6028,8 @@ dependencies = [
  "anyhow",
  "reader-core",
  "tokio",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

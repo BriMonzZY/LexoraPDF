@@ -1,6 +1,11 @@
 """Exercise the portable build with Win32 messages and read its own UIA tree."""
 
+import argparse
+from contextlib import closing
+from getpass import getpass
 import os
+from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -9,7 +14,7 @@ import win32api
 import win32con as c
 import win32gui
 
-from windows_progress import EXE, PDF, ROOT, USER, window
+from windows_progress import EXE, PDF, USER, window
 
 
 def labels(hwnd):
@@ -24,9 +29,20 @@ def labels(hwnd):
         [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($node in $nodes) {
         $node.Current.Name
+        if ($node.Current.Name -eq 'API Key' -and $node.Current.IsPassword) {
+            'masked-password'
+        }
+        if ($node.Current.Name -in @('服务地址','模型名称')) {
+            $value = $node.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $value.Current.Value
+        }
         if ($node.Current.Name -eq '划词翻译') {
             $toggle = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
             $toggle.Current.ToggleState.ToString()
+        }
+        if ($node.Current.Name -eq '保存并开启') {
+            $rect = $node.Current.BoundingRectangle
+            'save-center ' + [int]($rect.X + $rect.Width / 2) + ' ' + [int]($rect.Y + $rect.Height / 2)
         }
     }
     """
@@ -39,11 +55,16 @@ def labels(hwnd):
     )
 
 
-def check(profile):
+def check(profile, live):
+    # Finish console input before launching the window so the terminal cannot
+    # steal keyboard focus from its password field.
+    key = getpass("DeepSeek API Key (one sample selection): ") if live else "local-dry-run"
+    assert key and key.isascii() and key.isprintable()
     process = subprocess.Popen(
         [str(EXE), str(PDF)],
         cwd=EXE.parent,
         env=dict(os.environ, LOCALAPPDATA=profile),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     hwnd = None
     try:
@@ -77,33 +98,84 @@ def check(profile):
         time.sleep(0.35)
         selected = labels(hwnd).splitlines()
         assert "划词翻译" in selected and "Off" in selected, ascii(selected)
-        assert not {"翻译", "复制", "模拟译文"}.intersection(selected)
+        assert "AI 翻译" not in selected
         toggle()
         time.sleep(0.35)
+        for _ in range(4):
+            dialog = labels(hwnd).splitlines()
+            if "masked-password" in dialog:
+                break
+            time.sleep(0.3)
+        for expected in ("翻译设置", "记住密钥", "保存并开启", "https://api.deepseek.com",
+                         "deepseek-flash", "masked-password", "未配置密钥"):
+            assert expected in dialog, (expected, ascii(dialog))
+
+        # The default run tests the portable build without making any requests.
+        # Live mode reads only from a non-echoing console. Never pass a key in
+        # command-line arguments, clipboard, environment, test logs, or a file.
+        # UIA HasKeyboardFocus also depends on whether some other application
+        # is in front. Probe the actual target with a harmless character and
+        # verify only the password field's state changes before entering a key.
+        win32gui.PostMessage(hwnd, c.WM_CHAR, ord("x"), 1)
+        time.sleep(0.2)
+        probe = labels(hwnd).splitlines()
+        assert "已输入 · 待提交" in probe and "https://api.deepseek.com" in probe and "deepseek-flash" in probe
+        flags = 1 | (win32api.MapVirtualKey(c.VK_BACK, 0) << 16)
+        win32gui.PostMessage(hwnd, c.WM_KEYDOWN, c.VK_BACK, flags)
+        win32gui.PostMessage(hwnd, c.WM_KEYUP, c.VK_BACK, 0xC0000000 | flags)
+        time.sleep(0.2)
+        assert "未配置密钥" in labels(hwnd)
+        for ch in key:
+            win32gui.PostMessage(hwnd, c.WM_CHAR, ord(ch), 1)
+        time.sleep(0.3)
+        status = labels(hwnd)
+        assert key not in status and "已输入" in status and "仅在本次运行" in status
+        # Follow the actual button bounds even if the settings dialog changes height.
+        center = next(line for line in status.splitlines() if line.startswith("save-center "))
+        x, y = win32gui.ScreenToClient(hwnd, tuple(map(int, center.split()[1:])))
+        x, y = x / scale - offset, y / scale
+        send(c.WM_MOUSEMOVE, x, y)
+        send(c.WM_LBUTTONDOWN, x, y, c.MK_LBUTTON)
+        send(c.WM_LBUTTONUP, x, y)
+        time.sleep(0.5)
         enabled = labels(hwnd).splitlines()
-        assert "On" in enabled and "模拟译文" not in enabled, ascii(enabled)
-        select_text()
-        time.sleep(0.65)
-        translated = labels(hwnd)
-        for expected in (
-            "模拟译文",
-            "复制译文",
-            "关闭译文",
-            "一个页面由许多细小的设计决定构成。",
-            "每行文字都为视线提供了落点。",
-        ):
-            assert expected in translated, ascii(translated)
+        assert "On" in enabled and "AI 翻译" not in enabled and "保存并开启" not in enabled
+        if live:
+            start = time.monotonic()
+            select_text()
+            for _ in range(48):
+                time.sleep(0.45)
+                translated = labels(hwnd)
+                if "复制译文" in translated or "重试" in translated:
+                    break
+            assert key not in translated
+            if "复制译文" not in translated:
+                # Only show fixed application messages, never raw provider errors.
+                failure = [line for line in translated.splitlines() if line.endswith("。")]
+                raise RuntimeError(ascii(failure))
+            assert "AI 翻译" in translated and "关闭译文" in translated
+            chinese = [s for s in translated.splitlines() if sum("\u4e00" <= ch <= "\u9fff" for ch in s) >= 8]
+            assert chinese and "模拟译文" not in translated
+            print("Live DeepSeek selection OK, UI observed in", round(time.monotonic() - start, 2),
+                  "s, Chinese characters:", sum(map(len, chinese)))
         toggle()
         time.sleep(0.2)
         dismissed = labels(hwnd).splitlines()
-        assert "Off" in dismissed and "模拟译文" not in dismissed, ascii(dismissed)
+        assert "Off" in dismissed and "AI 翻译" not in dismissed
         select_text()
         time.sleep(0.4)
-        assert "模拟译文" not in labels(hwnd)
-        print(
-            "Portable release: switch off/on/off, automatic popup, two translated lines OK, scale",
-            scale,
-        )
+        assert "AI 翻译" not in labels(hwnd)
+        directory = Path(profile) / "LexoraPDF"
+        with closing(sqlite3.connect(directory / "history.sqlite3")) as db:
+            assert db.execute("SELECT base_url,model,credential_ref FROM profiles").fetchone() == (
+                "https://api.deepseek.com", "deepseek-flash", None
+            )
+        assert not (directory / "credentials").exists()
+        for path in directory.rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                assert key.encode() not in data and key.encode("utf-16-le") not in data
+        print("Portable release: settings, masked session key, switch off/on/off OK, scale", scale)
     finally:
         if hwnd and win32gui.IsWindow(hwnd):
             win32gui.PostMessage(hwnd, c.WM_CLOSE, 0, 0)
@@ -116,7 +188,10 @@ def check(profile):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--live", action="store_true", help="send the example selection to DeepSeek (may incur fees)")
+    args = parser.parse_args()
     before = PDF.read_bytes(), PDF.stat().st_mtime_ns
-    with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
-        check(tmp)
+    with tempfile.TemporaryDirectory() as tmp:
+        check(tmp, args.live)
     assert before == (PDF.read_bytes(), PDF.stat().st_mtime_ns)

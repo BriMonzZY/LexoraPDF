@@ -1,0 +1,564 @@
+use super::*;
+use gpui_kit::component::{Disableable, checkbox::Checkbox, scroll::ScrollableElement};
+use reader_app::settings::{LANGUAGES, Preferences, Profile, Settings};
+
+const RED: u32 = 0xb4353d;
+const GREEN: u32 = 0x007858;
+
+pub(super) struct Panel {
+    store: Preferences,
+    pub active: Settings,
+    loading: bool,
+    open_after_load: Option<bool>,
+    load_error: bool,
+    form: Option<Form>,
+}
+
+struct Form {
+    address: Entity<InputState>,
+    model: Entity<InputState>,
+    key: Entity<InputState>,
+    source: String,
+    target: String,
+    remember: bool,
+    activate: bool,
+    draft: Settings,
+    new_key: bool,
+    confirming: bool,
+    saving: bool,
+    test: Option<Task<()>>,
+    notice: Option<(String, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Test,
+    Forget,
+    Save,
+    Cancel,
+}
+
+impl Panel {
+    pub fn new(store: Preferences, w: &mut Window, cx: &mut Context<Reader>) -> Self {
+        let reply = store.load();
+        cx.spawn_in(w, async move |weak, cx| {
+            let loaded = reply.await;
+            let _ = weak.update_in(cx, |s, w, cx| {
+                s.settings.loading = false;
+                s.settings.load_error = loaded.is_err();
+                s.settings.active = loaded.unwrap_or_default();
+                if let Some(activate) = s.settings.open_after_load.take() {
+                    s.open_settings(activate, w, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            store,
+            active: Settings::default(),
+            loading: true,
+            open_after_load: None,
+            load_error: false,
+            form: None,
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.form.is_some()
+    }
+}
+
+impl Form {
+    fn busy(&self) -> bool {
+        self.saving || self.test.is_some()
+    }
+
+    fn clear_key(&self, w: &mut Window, cx: &mut Context<Reader>) {
+        // set_value also clears the input's undo history.
+        self.key.update(cx, |field, cx| field.set_value("", w, cx));
+    }
+
+    fn candidate(&self, cx: &App) -> Result<Settings, &'static str> {
+        self.draft.edit(
+            Profile {
+                base_url: self.address.read(cx).value().to_string(),
+                model: self.model.read(cx).value().to_string(),
+                source: self.source.clone(),
+                target: self.target.clone(),
+            },
+            self.key.read(cx).value().to_string(),
+            self.remember,
+        )
+    }
+}
+
+impl Reader {
+    pub(super) fn open_settings(&mut self, activate: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.loading {
+            self.settings.open_after_load = Some(activate);
+            return;
+        }
+        self.gesture = None;
+        self.history.hide();
+        self.translate_when_ready = false;
+        let draft = self.settings.active.clone();
+        let p = draft.profile();
+        let address = cx.new(|cx| {
+            InputState::new(w, cx)
+                .default_value(p.base_url.clone())
+                .placeholder("https://api.openai.com/v1")
+        });
+        let model = cx.new(|cx| {
+            InputState::new(w, cx)
+                .default_value(p.model.clone())
+                .placeholder("输入服务商提供的模型名称")
+        });
+        let key = cx.new(|cx| {
+            InputState::new(w, cx)
+                .masked(true)
+                .placeholder(if draft.ready() {
+                    "留空沿用当前密钥，输入新值可替换"
+                } else {
+                    "输入服务商提供的 API Key"
+                })
+        });
+        for field in [&address, &model, &key] {
+            cx.subscribe_in(field, w, |s, input, event: &InputEvent, w, cx| {
+                let Some(form) = &mut s.settings.form else {
+                    return;
+                };
+                if form.busy() {
+                    return;
+                }
+                if matches!(event, InputEvent::Change) {
+                    form.confirming = false;
+                    form.notice = None;
+                    if input == &form.address && !form.key.read(cx).value().is_empty() {
+                        form.clear_key(w, cx);
+                        form.notice = Some(("服务地址已更改，请重新输入 API Key。".into(), RED));
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        let notice = if self.settings.load_error {
+            Some(("无法读取本地配置，请检查应用数据目录。".into(), RED))
+        } else if draft.remembered() && !draft.ready() {
+            Some(("无法解密已保存的密钥，请重新输入或删除。".into(), RED))
+        } else {
+            None
+        };
+        if draft.ready() {
+            w.focus(&self.focus, cx);
+        } else {
+            key.update(cx, |field, cx| field.focus(w, cx));
+        }
+        self.settings.form = Some(Form {
+            address,
+            model,
+            key,
+            source: p.source.clone(),
+            target: p.target.clone(),
+            remember: draft.remembered(),
+            activate,
+            draft,
+            new_key: false,
+            confirming: false,
+            saving: false,
+            test: None,
+            notice,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.settings.form {
+            if form.saving {
+                return;
+            }
+            form.clear_key(w, cx);
+        }
+        self.settings.form = None;
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn submit_settings(&mut self, op: Operation, w: &mut Window, cx: &mut Context<Self>) {
+        if op == Operation::Cancel {
+            self.close_settings(w, cx);
+            return;
+        }
+        let Some(form) = &mut self.settings.form else {
+            return;
+        };
+        if form.busy() {
+            return;
+        }
+        w.focus(&self.focus, cx);
+        cx.notify();
+        let next = if op == Operation::Forget {
+            if !form.confirming {
+                form.confirming = true;
+                form.notice = Some(("再次点击「确认删除」将清除密钥并关闭划词翻译。".into(), RED));
+                return;
+            }
+            self.settings.active.without_key()
+        } else {
+            match form.candidate(cx) {
+                Ok(next) => next,
+                Err(error) => {
+                    form.notice = Some((error.into(), RED));
+                    return;
+                }
+            }
+        };
+        if !form.key.read(cx).value().is_empty() {
+            form.new_key = true;
+            form.key.update(cx, |field, cx| {
+                field.set_placeholder("已临时保留，留空沿用或输入新密钥", w, cx)
+            });
+        }
+        form.clear_key(w, cx);
+        form.confirming = false;
+        form.draft = next.clone();
+        if op == Operation::Test {
+            let reply = self.commands.translate.test(&next);
+            form.notice = Some(("正在测试连接…".into(), BLUE));
+            form.test = Some(cx.spawn_in(w, async move |weak, cx| {
+                let result = reply.await;
+                let _ = weak.update_in(cx, |s, _, cx| {
+                    let Some(form) = &mut s.settings.form else {
+                        return;
+                    };
+                    form.test = None;
+                    form.notice = Some(match result {
+                        Ok(elapsed) => (
+                            format!("连接成功，延迟 {} ms。", elapsed.as_millis()),
+                            GREEN,
+                        ),
+                        Err(error) => (error.message().into(), RED),
+                    });
+                    cx.notify();
+                });
+            }));
+            return;
+        }
+
+        form.saving = true;
+        form.notice = Some(("正在保存…".into(), BLUE));
+        let reply = self.settings.store.save(next.clone());
+        cx.spawn_in(w, async move |weak, cx| {
+            let saved = reply.await;
+            let _ = weak.update_in(cx, |s, w, cx| {
+                let Some(form) = &mut s.settings.form else {
+                    return;
+                };
+                form.saving = false;
+                match saved {
+                    Ok(clean) => {
+                        s.auto_translate = next.ready() && (s.auto_translate || form.activate);
+                        s.settings.active = next;
+                        s.settings.load_error = false;
+                        s.dismiss_translation();
+                        s.translation.clear();
+                        s.close_settings(w, cx);
+                        if !clean {
+                            s.open_settings(false, w, cx);
+                            s.settings.form.as_mut().unwrap().notice = Some((
+                                "设置已更新，旧密文文件删除失败，请检查 credentials 目录。".into(),
+                                RED,
+                            ));
+                        }
+                    }
+                    Err(_) => {
+                        form.notice = Some((
+                            "未能保存，请检查应用数据目录权限或取消记住密钥。".into(),
+                            RED,
+                        ));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn language_row(&self, source: bool, f: &Form, cx: &Context<Self>) -> Div {
+        let selected = if source { &f.source } else { &f.target };
+        let mut choices = row().gap(p(4.));
+        for &(id, name) in LANGUAGES {
+            if !source && id == "auto" {
+                continue;
+            }
+            let prefix = if source { "source" } else { "target" };
+            let choice = row()
+                .id(SharedString::from(format!("{prefix}-{id}")))
+                .role(Role::Button)
+                .aria_label(name)
+                .justify_center()
+                .h(p(30.))
+                .px(p(10.))
+                .rounded(p(6.))
+                .text_size(p(13.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(MUTED))
+                .child(name)
+                .when(selected == id, |d| {
+                    d.bg(rgb(0xe8f3ff))
+                        .border_color(rgb(0x99c6f2))
+                        .text_color(rgb(BLUE))
+                })
+                .when(!f.busy(), |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xe8f3ff)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(f) = &mut s.settings.form {
+                                if source {
+                                    f.source = id.into();
+                                } else {
+                                    f.target = id.into();
+                                }
+                                f.notice = None;
+                                f.confirming = false;
+                                cx.notify();
+                            }
+                        }))
+                })
+                .test_support();
+            choices = choices.child(choice);
+        }
+        line(if source { "源语言" } else { "目标语言" }, choices)
+    }
+
+    pub(super) fn settings_panel(&self, compact: bool, cx: &Context<Self>) -> Option<Div> {
+        let f = self.settings.form.as_ref()?;
+        let action = |id: &'static str, label: &'static str, op: Operation| {
+            let enabled = !f.busy() || (op == Operation::Cancel && !f.saving);
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .justify_center()
+                .h(p(33.))
+                .px(p(15.))
+                .rounded(p(6.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .bg(rgb(0xffffff))
+                .text_size(p(13.))
+                .child(label)
+                .when(op == Operation::Save, |d| {
+                    d.bg(rgb(BLUE))
+                        .border_color(rgb(BLUE))
+                        .text_color(rgb(0xffffff))
+                })
+                .when(op == Operation::Forget, |d| {
+                    d.text_color(rgb(RED)).border_0().px(p(6.))
+                })
+                .when(!enabled, |d| d.opacity(0.5))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(rgb(if op == Operation::Save {
+                                0x075ab2
+                            } else {
+                                0xe8f3ff
+                            }))
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| s.submit_settings(op, w, cx)))
+                })
+                .test_support()
+        };
+        let state = if !f.key.read(cx).value().is_empty() {
+            "已输入 · 待提交"
+        } else if f.draft.ready() {
+            if !f.draft.profile().same_service(&f.address.read(cx).value()) {
+                "新地址需要密钥"
+            } else if f.new_key {
+                "已输入 · 待保存"
+            } else if self.settings.active.remembered() {
+                "已配置"
+            } else {
+                "已配置 · 会话内"
+            }
+        } else {
+            "未配置密钥"
+        };
+        let header = row()
+            .flex_shrink_0()
+            .px(p(24.))
+            .gap(p(10.))
+            .h(p(if compact { 42. } else { 60. }))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(icon("languages", 21.).text_color(rgb(BLUE)))
+            .child(
+                div()
+                    .text_size(p(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("翻译设置"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .text_size(p(12.))
+                    .child("OpenAI 兼容 · Chat Completions"),
+            );
+        let input = |id: &'static str, label: &'static str, field: &Entity<InputState>| {
+            line(
+                label,
+                div().flex_1().min_w_0().child(
+                    Input::new(field)
+                        .id(id)
+                        .aria_label(label)
+                        .disabled(f.busy())
+                        .w_full(),
+                ),
+            )
+        };
+        let body = column()
+            .flex_shrink_0()
+            .px(p(24.))
+            .py(p(if compact { 7. } else { 20. }))
+            .gap(p(if compact { 5. } else { 13. }))
+            .child(input("base-url", "服务地址", &f.address))
+            .child(input("model", "模型名称", &f.model))
+            .child(input("api-key", "API Key", &f.key))
+            .child(
+                row()
+                    .pl(p(86.))
+                    .h(p(24.))
+                    .gap(p(8.))
+                    .child(
+                        Checkbox::new("remember-key")
+                            .small()
+                            .label("记住密钥")
+                            .checked(f.remember)
+                            .disabled(f.busy())
+                            .on_change(cx.listener(|s, checked, _, cx| {
+                                if let Some(f) = &mut s.settings.form {
+                                    f.remember = *checked;
+                                    f.confirming = false;
+                                    f.notice = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("key-status")
+                            .role(Role::Label)
+                            .aria_label(state)
+                            .aria_value(state)
+                            .text_size(p(12.))
+                            .text_color(rgb(MUTED))
+                            .child(state)
+                            .test_support(),
+                    )
+                    .when(
+                        self.settings.active.ready() || self.settings.active.remembered(),
+                        |d| {
+                            d.child(action(
+                                "forget-key",
+                                if f.confirming {
+                                    "确认删除"
+                                } else {
+                                    "删除密钥"
+                                },
+                                Operation::Forget,
+                            ))
+                        },
+                    ),
+            )
+            .when(!compact, |d| {
+                d.child(div().my(p(3.)).h(p(1.)).bg(rgb(LINE)))
+            })
+            .child(self.language_row(true, f, cx))
+            .child(self.language_row(false, f, cx));
+        let (notice, color) = f.notice.clone().unwrap_or_else(|| {
+            (
+                if f.remember {
+                    "密钥将由当前 Windows 用户加密保存。".into()
+                } else {
+                    "密钥仅在本次运行中有效。".into()
+                },
+                MUTED,
+            )
+        });
+        let footer = row()
+            .px(p(24.))
+            .h(p(if compact { 46. } else { 62. }))
+            .gap(p(9.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .flex_shrink_0()
+            .bg(rgb(PAPER))
+            .child(action("test-connection", "测试连接", Operation::Test))
+            .child(div().flex_1())
+            .child(action("cancel-settings", "取消", Operation::Cancel))
+            .child(action(
+                "save-settings",
+                if f.activate {
+                    "保存并开启"
+                } else {
+                    "保存"
+                },
+                Operation::Save,
+            ));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .top(p(34.))
+                .p(p(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .bg(rgba(0x142e4b58))
+                .child(
+                    column()
+                        .id("settings-panel")
+                        .role(Role::Dialog)
+                        .aria_label("翻译设置")
+                        .w_full()
+                        .max_w(p(596.))
+                        .max_h_full()
+                        .rounded(p(12.))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .bg(rgb(0xffffff))
+                        .child(header)
+                        .child(div().min_h_0().child(body).overflow_y_scrollbar())
+                        .child(
+                            div()
+                                .id("settings-notice")
+                                .role(Role::Label)
+                                .aria_label(notice.clone())
+                                .aria_value(notice.clone())
+                                .flex_shrink_0()
+                                .text_size(p(13.))
+                                .text_color(rgb(color))
+                                .px(p(24.))
+                                .pb(p(if compact { 4. } else { 13. }))
+                                .child(notice)
+                                .test_support(),
+                        )
+                        .child(footer)
+                        .test_support(),
+                ),
+        )
+    }
+}
+
+fn line(label: &'static str, content: impl IntoElement) -> Div {
+    row()
+        .flex_shrink_0()
+        .child(div().w(p(86.)).text_color(rgb(MUTED)).child(label))
+        .child(content)
+}

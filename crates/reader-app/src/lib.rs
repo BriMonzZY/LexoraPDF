@@ -1,6 +1,7 @@
 //! A single foreground session. The watch slot coalesces wheel/selection bursts.
 //! Only one unit of work can be in PDFium at any time.
 pub mod history;
+pub mod settings;
 pub mod translation;
 
 use anyhow::Result;
@@ -72,7 +73,7 @@ pub enum Event {
     Measured(usize, Result<Vec<PageSize>>),
     Rendered(RenderSpec, Result<PageBitmap>),
     Selected(u64, Result<Selection>),
-    SelectionTranslated(translation::RequestId, Result<String>),
+    SelectionTranslated(translation::RequestId, translation::Response),
     Searched(u64, usize, Result<Vec<SearchMatch>>),
     Closed,
     Unavailable(String),
@@ -200,7 +201,7 @@ impl Planner {
 pub type Updates = mpsc::Receiver<(u64, Event)>;
 pub struct Commands {
     pub viewport: watch::Sender<Intent>,
-    pub translate: mpsc::Sender<translation::TranslateSelection>,
+    pub translate: translation::Translator,
 }
 
 pub fn start(
@@ -211,7 +212,7 @@ pub fn start(
     let (translate, translations) = mpsc::channel(2);
     let commands = Commands {
         viewport,
-        translate,
+        translate: translation::Translator(translate),
     };
     let (events, updates) = mpsc::channel(2);
     let (calls, queue) = mpsc::channel::<Call>(1);
@@ -228,7 +229,7 @@ pub fn start(
         .name("reader".into())
         .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
-                .enable_time()
+                .enable_all()
                 .build()
                 .unwrap()
                 .block_on(async move {

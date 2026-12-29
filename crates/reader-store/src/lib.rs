@@ -1,6 +1,7 @@
 //! Local reading history. The SQLite connection stays on the storage thread.
 use anyhow::{Context, Result, ensure};
 use reader_app::history::{Command, Entry, HistoryStore, Recorded};
+use reader_app::settings::{Profile, StoredProfile};
 use reader_core::{ReadingProgress, Rotation, Zoom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
@@ -54,7 +55,7 @@ impl Store {
         // Serialize the version check with the migration on concurrent startup.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 2, "历史数据库版本过高");
+        ensure!(version <= 3, "历史数据库版本过高");
         if version == 0 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS recent_files (
@@ -78,6 +79,19 @@ impl Store {
                      rotations BLOB NOT NULL
                  ) STRICT;
                  PRAGMA user_version = 2;",
+            )?;
+        }
+        if version < 3 {
+            tx.execute_batch(
+                "CREATE TABLE profiles (
+                    profile_id INTEGER PRIMARY KEY CHECK (profile_id = 1),
+                    base_url TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    credential_ref TEXT
+                 ) STRICT;
+                 PRAGMA user_version = 3;",
             )?;
         }
         tx.commit()?;
@@ -127,6 +141,43 @@ impl Store {
 }
 
 impl HistoryStore for Store {
+    fn profile(&mut self) -> Result<Option<StoredProfile>> {
+        Ok(self.0.query_row(
+            "SELECT base_url, model, source, target, credential_ref FROM profiles WHERE profile_id = 1",
+            [], |r| Ok(StoredProfile {
+                profile: Profile {
+                    base_url: r.get(0)?,
+                    model: r.get(1)?,
+                    source: r.get(2)?,
+                    target: r.get(3)?,
+                },
+                credential: r.get(4)?,
+            })
+        ).optional()?)
+    }
+
+    fn replace_profile(&mut self, stored: &StoredProfile) -> Result<Option<String>> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = tx
+            .query_row(
+                "SELECT credential_ref FROM profiles WHERE profile_id = 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let p = &stored.profile;
+        tx.execute(
+            "INSERT OR REPLACE INTO profiles
+                (profile_id,base_url,model,source,target,credential_ref) VALUES(1,?1,?2,?3,?4,?5)",
+            params![p.base_url, p.model, p.source, p.target, stored.credential],
+        )?;
+        tx.commit()?;
+        Ok(old)
+    }
+
     fn record(&mut self, path: PathBuf, hash: Option<[u8; 32]>, pages: usize) -> Result<Recorded> {
         let path = std::path::absolute(path)?;
         let tx = self.0.transaction()?;
@@ -222,6 +273,26 @@ mod tests {
             zoom,
             rotations: [Rotation::R90, Rotation::R0, Rotation::R270, Rotation::R180].into(),
         }
+    }
+
+    #[test]
+    fn profile_survives_history_clear_and_can_forget_its_reference() -> Result<()> {
+        let mut storage = Store::init(Connection::open_in_memory()?)?;
+        assert!(storage.profile()?.is_none());
+        let mut settings = StoredProfile {
+            profile: Profile::default(),
+            credential: Some("opaque".into()),
+        };
+        assert_eq!(storage.replace_profile(&settings)?, None);
+        storage.execute(Command::ClearThrough(99))?;
+        assert!(storage.profile()?.unwrap().profile == settings.profile);
+        settings.credential = None;
+        assert_eq!(
+            storage.replace_profile(&settings)?.as_deref(),
+            Some("opaque")
+        );
+        assert!(storage.profile()?.unwrap().credential.is_none());
+        Ok(())
     }
 
     #[test]
