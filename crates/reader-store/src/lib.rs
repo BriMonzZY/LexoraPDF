@@ -1,7 +1,9 @@
 //! Local reading history. The SQLite connection stays on the storage thread.
 use anyhow::{Context, Result, ensure};
 use reader_app::history::{Command, Entry, HistoryStore, Recorded};
-use reader_app::settings::{DEFAULT_PROMPT, Profile, StoredProfile};
+use reader_app::settings::{
+    DEFAULT_FONT_SIZE, DEFAULT_PROMPT, Profile, StoredProfile, valid_font_size,
+};
 use reader_core::{ReadingProgress, Rotation, Zoom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
@@ -55,7 +57,7 @@ impl Store {
         // Serialize the version check with the migration on concurrent startup.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 4, "历史数据库版本过高");
+        ensure!(version <= 5, "历史数据库版本过高");
         if version == 0 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS recent_files (
@@ -98,6 +100,12 @@ impl Store {
             tx.execute_batch(
                 "ALTER TABLE profiles ADD COLUMN prompt TEXT;
                  PRAGMA user_version = 4;",
+            )?;
+        }
+        if version < 5 {
+            tx.execute_batch(
+                "ALTER TABLE profiles ADD COLUMN font_size INTEGER;
+                 PRAGMA user_version = 5;",
             )?;
         }
         tx.commit()?;
@@ -151,10 +159,15 @@ impl HistoryStore for Store {
         Ok(self
             .0
             .query_row(
-                "SELECT base_url, model, source, target, credential_ref, COALESCE(prompt, ?1)
+                "SELECT base_url, model, source, target, credential_ref, COALESCE(prompt, ?1),
+                        COALESCE(font_size, ?2)
              FROM profiles WHERE profile_id = 1",
-                [DEFAULT_PROMPT],
+                params![DEFAULT_PROMPT, i64::from(DEFAULT_FONT_SIZE)],
                 |r| {
+                    let font_size = u16::try_from(r.get::<_, i64>(6)?)
+                        .ok()
+                        .and_then(valid_font_size)
+                        .unwrap_or(DEFAULT_FONT_SIZE);
                     Ok(StoredProfile {
                         profile: Profile {
                             base_url: r.get(0)?,
@@ -163,6 +176,7 @@ impl HistoryStore for Store {
                             target: r.get(3)?,
                             prompt: r.get(5)?,
                         },
+                        font_size,
                         credential: r.get(4)?,
                     })
                 },
@@ -185,15 +199,16 @@ impl HistoryStore for Store {
         let p = &stored.profile;
         tx.execute(
             "INSERT OR REPLACE INTO profiles
-                (profile_id,base_url,model,source,target,credential_ref,prompt)
-             VALUES(1,?1,?2,?3,?4,?5,?6)",
+                (profile_id,base_url,model,source,target,credential_ref,prompt,font_size)
+             VALUES(1,?1,?2,?3,?4,?5,?6,?7)",
             params![
                 p.base_url,
                 p.model,
                 p.source,
                 p.target,
                 stored.credential,
-                p.prompt
+                p.prompt,
+                i64::from(stored.font_size)
             ],
         )?;
         tx.commit()?;
@@ -316,11 +331,39 @@ mod tests {
         assert_eq!(stored.profile.target, "ja");
         assert_eq!(stored.credential.as_deref(), Some("opaque"));
         assert_eq!(stored.profile.prompt, DEFAULT_PROMPT);
+        assert_eq!(stored.font_size, DEFAULT_FONT_SIZE);
         stored.profile.prompt = "用{目标语言}翻译。\n保留编号和单位。".into();
+        stored.font_size = 20;
         store.replace_profile(&stored)?;
         let saved = Store::init(store.0)?.profile()?.unwrap();
         assert!(saved.profile == stored.profile);
+        assert_eq!(saved.font_size, 20);
         assert_eq!(saved.credential, stored.credential);
+        Ok(())
+    }
+
+    #[test]
+    fn v4_upgrade_supplies_default_font_size_and_clamps_invalid_values() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE profiles (
+                profile_id INTEGER PRIMARY KEY, base_url TEXT NOT NULL, model TEXT NOT NULL,
+                source TEXT NOT NULL, target TEXT NOT NULL, credential_ref TEXT, prompt TEXT
+             ) STRICT;
+             INSERT INTO profiles VALUES(1,'https://example.org/v1','custom','en','ja','opaque','保留术语');
+             PRAGMA user_version = 4;",
+        )?;
+        let mut store = Store::init(db)?;
+        let stored = store.profile()?.unwrap();
+        assert_eq!(stored.profile.prompt, "保留术语");
+        assert_eq!(stored.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(stored.credential.as_deref(), Some("opaque"));
+        for bad in [-5_i64, 0, 11, 33, 999] {
+            store
+                .0
+                .execute("UPDATE profiles SET font_size = ?1", [bad])?;
+            assert_eq!(store.profile()?.unwrap().font_size, DEFAULT_FONT_SIZE);
+        }
         Ok(())
     }
 
@@ -330,17 +373,22 @@ mod tests {
         assert!(storage.profile()?.is_none());
         let mut settings = StoredProfile {
             profile: Profile::default(),
+            font_size: 22,
             credential: Some("opaque".into()),
         };
         assert_eq!(storage.replace_profile(&settings)?, None);
         storage.execute(Command::ClearThrough(99))?;
-        assert!(storage.profile()?.unwrap().profile == settings.profile);
+        let loaded = storage.profile()?.unwrap();
+        assert!(loaded.profile == settings.profile);
+        assert_eq!(loaded.font_size, 22);
         settings.credential = None;
         assert_eq!(
             storage.replace_profile(&settings)?.as_deref(),
             Some("opaque")
         );
-        assert!(storage.profile()?.unwrap().credential.is_none());
+        let forgotten = storage.profile()?.unwrap();
+        assert!(forgotten.credential.is_none());
+        assert_eq!(forgotten.font_size, 22);
         Ok(())
     }
 

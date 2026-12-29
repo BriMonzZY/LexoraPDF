@@ -5,7 +5,9 @@ use gpui_kit::component::{
     input::{Textarea, TextareaState},
     scroll::ScrollableElement,
 };
-use reader_app::settings::{DEFAULT_PROMPT, LANGUAGES, Preferences, Profile, Settings};
+use reader_app::settings::{
+    DEFAULT_PROMPT, LANGUAGES, MAX_FONT_SIZE, MIN_FONT_SIZE, Preferences, Profile, Settings,
+};
 
 const RED: u32 = 0xb4353d;
 const GREEN: u32 = 0x007858;
@@ -34,6 +36,7 @@ struct Form {
     key: Entity<InputState>,
     source: String,
     target: String,
+    font_size: u16,
     prompt: Entity<TextareaState>,
     remember: bool,
     activate: bool,
@@ -62,7 +65,10 @@ impl Panel {
                 s.settings.loading = false;
                 s.settings.load_error = loaded.is_err();
                 s.settings.active = loaded.unwrap_or_default();
-                if let Some(activate) = s.settings.open_after_load.take() {
+                s.auto_translate = s.settings.active.ready() && s.auto_translate_pref;
+                if let Some(activate) = s.settings.open_after_load.take()
+                    && (!activate || !s.settings.active.ready())
+                {
                     s.open_settings(activate, w, cx);
                 }
                 cx.notify();
@@ -112,6 +118,7 @@ impl Form {
                 target: self.target.clone(),
                 prompt: self.prompt.read(cx).value().to_string(),
             },
+            self.font_size,
             self.key.read(cx).value().to_string(),
             self.remember,
         )
@@ -199,6 +206,7 @@ impl Reader {
             key,
             source: p.source.clone(),
             target: p.target.clone(),
+            font_size: draft.font_size(),
             prompt,
             remember: draft.remembered(),
             activate,
@@ -294,11 +302,20 @@ impl Reader {
                 form.saving = false;
                 match saved {
                     Ok(clean) => {
-                        s.auto_translate = next.ready() && (s.auto_translate || form.activate);
+                        let profile_changed = s.settings.active.profile() != next.profile();
+                        let font_changed = s.settings.active.font_size() != next.font_size();
+                        if !next.ready() || form.activate {
+                            s.auto_translate_pref = true;
+                        }
+                        s.auto_translate = next.ready() && s.auto_translate_pref;
                         s.settings.active = next;
                         s.settings.load_error = false;
-                        s.dismiss_translation();
-                        s.translation.clear();
+                        if profile_changed || form.new_key || !s.auto_translate {
+                            s.dismiss_translation();
+                            s.translation.clear();
+                        } else if font_changed {
+                            s.popup_placement = popup::Placement::default();
+                        }
                         s.close_settings(w, cx);
                         if !clean {
                             s.open_settings(false, w, cx);
@@ -368,12 +385,66 @@ impl Reader {
         line(if source { "源语言" } else { "目标语言" }, choices)
     }
 
+    fn font_size_row(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
+        let height = if small { 24. } else { 30. };
+        let step = |id: &'static str, label: &'static str, glyph: &'static str, target: u16| {
+            let enabled = !f.busy() && target != f.font_size;
+            row()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .justify_center()
+                .size(p(height))
+                .rounded(p(6.))
+                .border_1()
+                .border_color(rgb(LINE))
+                .text_color(rgb(INK))
+                .child(icon(glyph, 14.))
+                .when(!enabled, |d| d.opacity(0.48))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xe8f3ff)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(f) = &mut s.settings.form {
+                                f.font_size = target;
+                                f.edited();
+                                cx.notify();
+                            }
+                        }))
+                })
+                .test_support()
+        };
+        let dec = f.font_size.saturating_sub(1).max(MIN_FONT_SIZE);
+        let inc = f.font_size.saturating_add(1).min(MAX_FONT_SIZE);
+        let value = format!("{} px", f.font_size);
+        let controls = row()
+            .gap(p(4.))
+            .child(step("font-size-dec", "减小译文字号", "minus", dec))
+            .child(
+                row()
+                    .id("font-size-value")
+                    .role(Role::Label)
+                    .aria_label(value.clone())
+                    .aria_value(value.clone())
+                    .justify_center()
+                    .w(p(50.))
+                    .h(p(height))
+                    .text_size(p(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(INK))
+                    .child(value)
+                    .test_support(),
+            )
+            .child(step("font-size-inc", "增大译文字号", "plus", inc));
+        line("译文字号", controls)
+    }
+
     fn prompt_editor(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
         let reset = row()
             .id("reset-prompt")
             .role(Role::Button)
             .aria_label("恢复默认提示词")
-            .h(p(24.))
+            .h(p(if small { 22. } else { 24. }))
             .px(p(6.))
             .rounded(p(5.))
             .text_color(rgb(BLUE))
@@ -395,7 +466,7 @@ impl Reader {
             .test_support();
         column()
             .flex_shrink_0()
-            .gap(p(4.))
+            .gap(p(if small { 2. } else { 4. }))
             .child(
                 row()
                     .text_color(rgb(MUTED))
@@ -410,13 +481,13 @@ impl Reader {
                     .disabled(f.busy())
                     .w_full()
                     .when(small, |field| field.small())
-                    .h(p(if small { 66. } else { 112. })),
+                    .h(p(if small { 54. } else { 112. })),
             )
     }
 
     pub(super) fn settings_panel(&self, height: f64, cx: &Context<Self>) -> Option<Div> {
         let f = self.settings.form.as_ref()?;
-        let compact = height < 680.;
+        let compact = height < 720.;
         let small = height < 530.;
         let action = |id: &'static str, label: &'static str, op: Operation| {
             let enabled = !f.busy() || (op == Operation::Cancel && !f.saving);
@@ -474,7 +545,13 @@ impl Reader {
             .flex_shrink_0()
             .px(p(24.))
             .gap(p(10.))
-            .h(p(if compact { 40. } else { 60. }))
+            .h(p(if small {
+                38.
+            } else if compact {
+                40.
+            } else {
+                60.
+            }))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(icon("languages", 21.).text_color(rgb(BLUE)))
@@ -500,15 +577,27 @@ impl Reader {
         let body = column()
             .flex_shrink_0()
             .px(p(24.))
-            .py(p(if compact { 5. } else { 20. }))
-            .gap(p(if compact { 4. } else { 13. }))
+            .py(p(if small {
+                4.
+            } else if compact {
+                5.
+            } else {
+                20.
+            }))
+            .gap(p(if small {
+                3.
+            } else if compact {
+                4.
+            } else {
+                13.
+            }))
             .child(input("base-url", "服务地址", &f.address))
             .child(input("model", "模型名称", &f.model))
             .child(input("api-key", "API Key", &f.key))
             .child(
                 row()
                     .pl(p(86.))
-                    .h(p(24.))
+                    .h(p(if small { 22. } else { 24. }))
                     .gap(p(8.))
                     .child(
                         Checkbox::new("remember-key")
@@ -556,6 +645,7 @@ impl Reader {
             })
             .child(self.language_row(true, f, small, cx))
             .child(self.language_row(false, f, small, cx))
+            .child(self.font_size_row(f, small, cx))
             .child(self.prompt_editor(f, small, cx));
         let notice = f.notice.clone().map(|(message, color)| {
             div()
@@ -571,7 +661,13 @@ impl Reader {
         });
         let footer = row()
             .px(p(24.))
-            .h(p(if compact { 46. } else { 62. }))
+            .h(p(if small {
+                44.
+            } else if compact {
+                46.
+            } else {
+                62.
+            }))
             .gap(p(9.))
             .border_t_1()
             .border_color(rgb(LINE))
@@ -582,7 +678,7 @@ impl Reader {
             .child(action("cancel-settings", "取消", Operation::Cancel))
             .child(action(
                 "save-settings",
-                if f.activate {
+                if f.activate || (!self.settings.active.ready() && self.auto_translate_pref) {
                     "保存并开启"
                 } else {
                     "保存"

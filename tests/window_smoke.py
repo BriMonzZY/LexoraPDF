@@ -228,6 +228,8 @@ def translation():
         BOOKMARKS,
         [
             "find id:auto-translate",
+            "click id:auto-translate",
+            "find id:auto-translate",
             "drag 310 371 to 700 403",
             "wait 400",
             "find id:translation-popup",
@@ -269,15 +271,16 @@ def translation():
             "find id:auto-translate",
         ],
     )
-    assert [len(m) for m in found] == [1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1], found
+    assert [len(m) for m in found] == [1, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1], found
     assert found[0][0]["label"] == "划词翻译"
-    assert found[0][0]["checked"] is False and found[-1][0]["checked"] is True
+    assert found[0][0]["checked"] is True
+    assert found[1][0]["checked"] is False and found[-1][0]["checked"] is True
     assert (
-        found[5][0]["label"]
-        == found[8][0]["label"]
+        found[6][0]["label"]
+        == found[9][0]["label"]
         == "一个页面由许多细小的设计决定构成。\n每行文字都为视线提供了落点。"
     )
-    assert found[6][0]["label"] == "已复制"
+    assert found[7][0]["label"] == "已复制"
     assert (
         trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
     )
@@ -289,7 +292,6 @@ def translation():
         "translation-order",
         FIXTURE,
         [
-            "click id:auto-translate",
             "drag 310 371 to 700 403",
             "wait 150",
             "find id:translation-text",
@@ -336,7 +338,6 @@ def translation():
             name,
             FIXTURE,
             [
-                "click id:auto-translate",
                 "key home",
                 "wait 180",
                 "drag 398 403 to 310 371",
@@ -380,7 +381,6 @@ def translation():
         "translation-columns",
         FIXTURE.with_name("columns.pdf"),
         [
-            "click id:auto-translate",
             "drag 352 331 to 580 376",
             "wait 450",
             "find id:translation-text",
@@ -438,7 +438,7 @@ def translation():
         "translation-move",
         BOOKMARKS,
         [
-            "click id:auto-translate", "drag 310 371 to 700 403", "wait 550",
+            "drag 310 371 to 700 403", "wait 550",
             popup, "find id:translation-title",
             "drag id:translation-title to 805 356 duration=300", popup,
             "move 350 530", "wait 200", popup,
@@ -471,7 +471,6 @@ def translation():
         "translation-resize",
         FIXTURE.with_name("columns.pdf"),
         [
-            "click id:auto-translate",
             "drag 352 331 to 883 415", "wait 550", *inspect,
             "drag id:resize-bottom-right to 1095 576 duration=300", *inspect,
             "scroll 820 543 0 -200", "wait 300", *inspect,
@@ -514,7 +513,7 @@ def translation():
         "translation-paragraph",
         BOOKMARKS,
         [
-            "click id:auto-translate", "drag 310 371 to 700 403", "wait 550", *inspect,
+            "drag 310 371 to 700 403", "wait 550", *inspect,
             "screenshot target/translation-paragraph.png",
             "scroll 700 568 0 -280", "wait 250", *inspect,
             "resize 650 430", "wait 250", "key ctrl-2", "key home", "wait 350", *inspect,
@@ -542,7 +541,6 @@ def translation():
         "translation-pages",
         BOOKMARKS,
         [
-            "click id:auto-translate",
             "scroll 740 420 0 -780",
             "wait 350",
             "drag 309 308 to 355 629",

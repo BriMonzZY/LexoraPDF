@@ -1,7 +1,7 @@
 use super::*;
 use controls::Action;
 use gpui_kit::component::scroll::ScrollableElement;
-use popup::{BODY_PADDING, FONT_SIZE, HEADER_HEIGHT, Handle, LINE_HEIGHT, TEXT_LEFT, TEXT_RIGHT};
+use popup::{BODY_PADDING, HEADER_HEIGHT, Handle, TEXT_LEFT, TEXT_RIGHT, line_height};
 use reader_app::translation::Input;
 use ui::button;
 
@@ -18,6 +18,7 @@ impl Reader {
             self.open_settings(true, w, cx);
             return;
         }
+        self.auto_translate_pref = enabled;
         self.auto_translate = enabled;
         if !enabled {
             self.dismiss_translation();
@@ -187,11 +188,12 @@ impl Reader {
                 .h(p(28.))
                 .test_support(),
             );
+        let font_size = self.translation_font_size();
         let body = div()
             .pl(p(TEXT_LEFT))
             .pr(p(TEXT_RIGHT))
-            .text_size(p(FONT_SIZE))
-            .line_height(p(LINE_HEIGHT))
+            .text_size(p(font_size))
+            .line_height(p(line_height(font_size)))
             .whitespace_normal()
             .text_color(rgb(if ready { INK } else { MUTED }))
             .child(

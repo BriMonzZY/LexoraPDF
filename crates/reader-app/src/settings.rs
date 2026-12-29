@@ -18,6 +18,16 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ko", "韩语"),
 ];
 
+pub const DEFAULT_FONT_SIZE: u16 = 16;
+pub const MIN_FONT_SIZE: u16 = 12;
+pub const MAX_FONT_SIZE: u16 = 32;
+
+pub fn valid_font_size(size: u16) -> Option<u16> {
+    (MIN_FONT_SIZE..=MAX_FONT_SIZE)
+        .contains(&size)
+        .then_some(size)
+}
+
 pub fn language(code: &str) -> Option<&'static str> {
     LANGUAGES
         .iter()
@@ -122,6 +132,7 @@ impl Profile {
 
 pub struct StoredProfile {
     pub profile: Profile,
+    pub font_size: u16,
     pub credential: Option<String>,
 }
 
@@ -132,16 +143,32 @@ pub trait CredentialStore: Send + Sync + 'static {
     fn delete(&self, reference: &str) -> Result<()>;
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Settings {
     profile: Arc<Profile>,
+    font_size: u16,
     pub(crate) key: Option<Arc<Zeroizing<String>>>,
     remembered: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            profile: Arc::default(),
+            font_size: DEFAULT_FONT_SIZE,
+            key: None,
+            remembered: false,
+        }
+    }
 }
 
 impl Settings {
     pub fn profile(&self) -> &Arc<Profile> {
         &self.profile
+    }
+
+    pub fn font_size(&self) -> u16 {
+        self.font_size
     }
 
     pub fn ready(&self) -> bool {
@@ -155,6 +182,7 @@ impl Settings {
     pub fn without_key(&self) -> Self {
         Self {
             profile: self.profile.clone(),
+            font_size: self.font_size,
             ..Self::default()
         }
     }
@@ -163,11 +191,13 @@ impl Settings {
     pub fn edit(
         &self,
         profile: Profile,
+        font_size: u16,
         value: String,
         remember: bool,
     ) -> Result<Self, &'static str> {
         let value = Zeroizing::new(value);
         let profile = profile.normalize()?;
+        let font_size = valid_font_size(font_size).ok_or("译文字号需在 12 到 32 px 之间。")?;
         let key = if value.is_empty() {
             if self.profile.base_url != profile.base_url && self.ready() {
                 return Err("服务地址已更改，请重新输入该地址的 API Key。");
@@ -187,6 +217,7 @@ impl Settings {
         }
         Ok(Self {
             profile: Arc::new(profile),
+            font_size,
             key: Some(key),
             remembered: remember,
         })
@@ -225,6 +256,7 @@ impl Preferences {
                 .map(Arc::new);
             Ok(Settings {
                 profile: Arc::new(profile),
+                font_size: valid_font_size(stored.font_size).unwrap_or(DEFAULT_FONT_SIZE),
                 key,
                 remembered: stored.credential.is_some(),
             })
@@ -247,6 +279,7 @@ impl Preferences {
             };
             let stored = StoredProfile {
                 profile: (*settings.profile).clone(),
+                font_size: settings.font_size,
                 credential,
             };
             let old = db.replace_profile(&stored).inspect_err(|_| {
@@ -298,14 +331,23 @@ mod tests {
     #[test]
     fn prompts_cannot_be_blank_or_contain_the_credential() {
         let settings = Settings::default()
-            .edit(Profile::default(), "unit-secret".into(), true)
+            .edit(
+                Profile::default(),
+                DEFAULT_FONT_SIZE,
+                "unit-secret".into(),
+                true,
+            )
             .unwrap();
         for prompt in [" \r\n\t", "translate\nunit-secret"] {
             let profile = Profile {
                 prompt: prompt.into(),
                 ..Profile::default()
             };
-            assert!(settings.edit(profile, String::new(), true).is_err());
+            assert!(
+                settings
+                    .edit(profile, DEFAULT_FONT_SIZE, String::new(), true)
+                    .is_err()
+            );
         }
     }
 
@@ -313,8 +355,9 @@ mod tests {
     fn credentials_follow_the_normalized_root_only() {
         let p = Profile::default();
         let saved = Settings::default()
-            .edit(p.clone(), "unit-secret".into(), true)
+            .edit(p.clone(), 20, "unit-secret".into(), true)
             .unwrap();
+        assert_eq!(saved.font_size(), 20);
         let mut next = Profile {
             base_url: format!("{}/", p.base_url),
             model: "changed".into(),
@@ -322,21 +365,30 @@ mod tests {
         };
         assert!(
             saved
-                .edit(next.clone(), String::new(), false)
+                .edit(next.clone(), 22, String::new(), false)
                 .unwrap()
                 .ready()
         );
+        for bad in [0, MIN_FONT_SIZE - 1, MAX_FONT_SIZE + 1] {
+            assert!(saved.edit(next.clone(), bad, String::new(), false).is_err());
+        }
         for address in ["https://api.deepseek.com/v1", "https://other.test"] {
             next.base_url = address.into();
-            assert!(saved.edit(next.clone(), String::new(), true).is_err());
+            assert!(saved.edit(next.clone(), 20, String::new(), true).is_err());
         }
         assert!(
             saved
-                .edit(next.clone(), "bad\nheader".into(), false)
+                .edit(next.clone(), 20, "bad\nheader".into(), false)
                 .is_err()
         );
-        assert!(saved.edit(next, "new-secret".into(), false).is_ok());
-        assert!(!saved.without_key().ready());
-        assert!(!saved.without_key().remembered());
+        assert!(
+            saved
+                .edit(next, MIN_FONT_SIZE, "new-secret".into(), false)
+                .is_ok()
+        );
+        let forgotten = saved.without_key();
+        assert!(!forgotten.ready());
+        assert!(!forgotten.remembered());
+        assert_eq!(forgotten.font_size(), 20);
     }
 }

@@ -297,7 +297,12 @@ mod tests {
         }
 
         let settings = Settings::default()
-            .edit(Profile::default(), "unit-secret".into(), false)
+            .edit(
+                Profile::default(),
+                crate::settings::DEFAULT_FONT_SIZE,
+                "unit-secret".into(),
+                false,
+            )
             .unwrap();
         let (sender, requests) = mpsc::channel(2);
         let translator = Translator(sender);
@@ -313,6 +318,7 @@ mod tests {
                     model: "other".into(),
                     ..Profile::default()
                 },
+                crate::settings::DEFAULT_FONT_SIZE,
                 String::new(),
                 false,
             )

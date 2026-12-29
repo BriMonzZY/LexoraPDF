@@ -110,7 +110,7 @@ def check(profile, live):
             if "masked-password" in dialog:
                 break
             time.sleep(0.3)
-        for expected in ("翻译设置", "记住密钥", "系统提示词", "恢复默认提示词", "保存并开启", "https://api.deepseek.com",
+        for expected in ("翻译设置", "记住密钥", "16 px", "减小译文字号", "增大译文字号", "系统提示词", "恢复默认提示词", "保存并开启", "https://api.deepseek.com",
                          "deepseek-flash", "masked-password", "未配置密钥"):
             assert expected in dialog, (expected, ascii(dialog))
 

@@ -56,12 +56,13 @@ def check(profile, service):
     def stored():
         with closing(sqlite3.connect(database)) as db:
             return db.execute(
-                "SELECT base_url,model,source,target,credential_ref,prompt FROM profiles"
+                "SELECT base_url,model,source,target,credential_ref,prompt,font_size FROM profiles"
             ).fetchone()
 
     trace, found = scenario("settings-offline", [
         DRAW, "key ctrl-c", "click id:auto-translate", "wait 200",
-        "find id:api-key", "find id:remember-key", NOTICE, "screenshot target/settings.png",
+        "find id:api-key", "find id:remember-key", "find id:font-size-value", NOTICE,
+        "screenshot target/settings.png",
         TEST, NOTICE, "resize 650 430", "wait 250", PROMPT, NOTICE,
         "screenshot target/settings-narrow.png",
         "key escape", "wait 200", "find id:auto-translate", "key pagedown",
@@ -70,14 +71,14 @@ def check(profile, service):
     assert "clipboard_chars=82" in trace and "current_page=2" in trace
     assert found[0][0]["role"] == "passwordinput" and found[0][0]["value"] is None
     assert found[1][0]["label"] == "记住密钥"
-    assert not found[1][0]["checked"] and not found[2]
-    assert "输入 API Key" in found[3][0]["label"]
-    editor = found[4][0]
+    assert not found[1][0]["checked"] and found[2][0]["label"] == "16 px" and not found[3]
+    assert "输入 API Key" in found[4][0]["label"]
+    editor = found[5][0]
     assert editor["role"] == "multilinetextinput"
-    assert editor["bounds"]["y"] + editor["bounds"]["height"] <= found[5][0]["bounds"]["y"]
+    assert editor["bounds"]["y"] + editor["bounds"]["height"] <= found[6][0]["bounds"]["y"]
     default = editor["value"]
     assert "{源语言}" in default and "{目标语言}" in default
-    assert not found[6][0]["checked"]
+    assert not found[7][0]["checked"]
 
     # A connection test works from the welcome page without a PDF.
     trace, found = scenario("settings-test", [
@@ -92,7 +93,7 @@ def check(profile, service):
     assert len(service.calls) == 1 and assert_request(service.calls[0]) == "Hello, world!"
     prompt = service.calls[0][2]["messages"][0]["content"]
     assert prompt == default.replace("{源语言}", "英语").replace("{目标语言}", "日语")
-    assert stored() == (service.base_url, MODEL, "en", "ja", None, default)
+    assert stored() == (service.base_url, MODEL, "en", "ja", None, default, 16)
     assert not directory.exists()
 
     trace, found = scenario("settings-auth", [
@@ -122,19 +123,20 @@ def check(profile, service):
     first, second = custom.splitlines()
     edit = ["click label:系统提示词", "key ctrl-a", f"type {first}", "key enter", f"type {second}"]
     trace, found = scenario("settings-prompt", [
-        "click id:auto-translate", DRAW, WAIT, POPUP, "find id:translation-popup",
+        "find id:auto-translate", DRAW, WAIT, POPUP, "find id:translation-popup",
         OPEN, "click label:系统提示词", "key ctrl-a", "key backspace", TEST, NOTICE,
         *edit, TEST, "wait 800", NOTICE, "click id:cancel-settings",
         OPEN, PROMPT, *edit, SAVE, WAIT, DRAW, WAIT, POPUP,
         "screenshot target/translation-prompt.png",
     ])
-    text, popup = found[0][0], found[1][0]
+    assert found[0][0]["checked"]
+    text, popup = found[1][0], found[2][0]
     # Only the header and padding separate the popup top from the translated text.
     assert 45 < text["bounds"]["y"] - popup["bounds"]["y"] < 65
-    assert "提示词" in found[2][0]["label"]
-    assert_latency(found[3][0]["label"])
-    assert found[4][0]["value"] == default and stored()[5] == custom
-    assert "一个页面" in text["label"] == found[5][0]["label"]
+    assert "提示词" in found[3][0]["label"]
+    assert_latency(found[4][0]["label"])
+    assert found[5][0]["value"] == default and stored()[5] == custom
+    assert "一个页面" in text["label"] == found[6][0]["label"]
     assert len(service.calls) == 8 and trace.count("translation_request=") == 2
     original, draft, saved = service.calls[-3:]
     assert assert_request(original) == assert_request(saved)
@@ -149,34 +151,69 @@ def check(profile, service):
     ], doc=None)
     assert found[0][0]["value"] == custom and found[1][0]["value"] == default
     assert not found[2]
-    assert stored()[5] == default and not sealed.exists()
+    assert stored()[5] == default and stored()[6] == 16 and not sealed.exists()
+    sealed = directory / stored()[4]
+    assert sealed.is_file()
+
+    # Changing only font size updates the open popup and keeps the session cache.
+    inc = "click id:font-size-inc"
+    dec = "click id:font-size-dec"
+    trace, found = scenario("settings-font-size", [
+        DRAW, WAIT, POPUP, "find id:translation-popup",
+        OPEN, inc, inc, "find id:font-size-value",
+        dec, "find id:font-size-value",
+        "click id:cancel-settings", POPUP, "find id:translation-popup",
+        OPEN, "find id:font-size-value", *([inc] * 8), "find id:font-size-value", SAVE, WAIT,
+        POPUP, "find id:translation-popup",
+        "screenshot target/translation-font-24.png",
+        "click id:dismiss-translation", DRAW, "wait 250", POPUP,
+        OPEN, *([dec] * 13), "find id:font-size-value",
+        SAVE, WAIT, POPUP, "find id:translation-popup",
+        OPEN, *([inc] * 8), SAVE, WAIT,
+    ])
+    text_16, popup_16 = found[0][0]["bounds"], found[1][0]["bounds"]
+    assert [m[0]["label"] for m in found[2:4]] == ["18 px", "17 px"]
+    assert found[4][0]["bounds"] == text_16 and found[5][0]["bounds"] == popup_16
+    assert found[6][0]["label"] == "16 px" and found[7][0]["label"] == "24 px"
+    text_24, popup_24 = found[8][0]["bounds"], found[9][0]["bounds"]
+    assert text_24["height"] > text_16["height"] and popup_24["height"] > popup_16["height"]
+    assert found[10][0]["bounds"] == text_24
+    assert found[11][0]["label"] == "12 px"
+    text_12, popup_12 = found[12][0]["bounds"], found[13][0]["bounds"]
+    assert text_12["height"] < text_16["height"] and popup_12["height"] < popup_16["height"]
+    assert trace.count("translation_request=") == 1 and "translation_cache_hit" in trace
+    assert len(service.calls) == 9 and stored()[6] == 20
+    assert not sealed.exists()
     sealed = directory / stored()[4]
     assert sealed.is_file()
 
     trace, found = scenario("settings-resume", [
-        "click id:auto-translate", DRAW, WAIT, POPUP,
+        DRAW, WAIT, POPUP,
         OPEN, "find id:key-status", "find id:remember-key",
-        "find id:api-key", "screenshot target/settings-saved.png",
+        "find id:api-key", "find id:font-size-value", "screenshot target/settings-saved.png",
         TEST, "wait 800", NOTICE, "screenshot target/settings-connected.png",
         *fill("base-url", service.base_url + "/other"), TEST, NOTICE,
         "screenshot target/settings-changed-address.png",
         "key escape", OPEN, "click id:forget-key", NOTICE, "click id:forget-key", WAIT,
         "find id:auto-translate", DRAW, "key ctrl-c", WAIT, POPUP,
-        OPEN, "find id:key-status", "screenshot target/settings-forgotten.png",
+        OPEN, "find id:key-status", "find id:font-size-value",
+        "screenshot target/settings-forgotten.png",
     ])
     assert "一个页面" in found[0][0]["label"] and found[1][0]["label"] == "已配置"
     assert found[2][0]["checked"] and found[2][0]["label"] == "记住密钥"
     assert found[3][0]["role"] == "passwordinput" and found[3][0]["value"] is None
-    assert_latency(found[4][0]["label"])
-    assert "重新输入" in found[5][0]["label"]
-    assert "确认删除" in found[6][0]["label"]
-    assert not found[7][0]["checked"] and not found[8]
-    assert found[9][0]["label"] == "未配置密钥"
-    assert len(service.calls) == 10 and "clipboard_chars=82" in trace
+    assert found[4][0]["label"] == "20 px"
+    assert_latency(found[5][0]["label"])
+    assert "重新输入" in found[6][0]["label"]
+    assert "确认删除" in found[7][0]["label"]
+    assert not found[8][0]["checked"] and not found[9]
+    assert found[10][0]["label"] == "未配置密钥" and found[11][0]["label"] == "20 px"
+    assert len(service.calls) == 11 and "clipboard_chars=82" in trace
     assert_request(service.calls[-2])
     assert assert_request(service.calls[-1]) == "Hello, world!"
-    assert stored()[4] is None and not sealed.exists() and not list(directory.iterdir())
-    print("PASS: offline, masking, test, prompt edit/cancel/save/reset, popup, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
+    assert stored()[4] is None and stored()[6] == 20
+    assert not sealed.exists() and not list(directory.iterdir())
+    print("PASS: offline, masking, test, prompt edit/cancel/save/reset, font size, popup, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
 
 
 if __name__ == "__main__":

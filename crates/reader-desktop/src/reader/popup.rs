@@ -3,8 +3,6 @@ use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 use reader_view_logic::Rect;
 
-pub(super) const FONT_SIZE: f64 = 16.;
-pub(super) const LINE_HEIGHT: f64 = 24.;
 pub(super) const HEADER_HEIGHT: f64 = 43.;
 pub(super) const BODY_PADDING: f64 = 10.;
 pub(super) const TEXT_LEFT: f64 = 5.;
@@ -13,7 +11,14 @@ pub(super) const TEXT_RIGHT: f64 = 9.; // Room for the scrollbar when shrunk.
 const FRAME_HEIGHT: f64 = HEADER_HEIGHT + 3. + 2. * BODY_PADDING;
 const FRAME_WIDTH: f64 = 2. + 2. * BODY_PADDING + TEXT_LEFT + TEXT_RIGHT;
 const MIN_WIDTH: f64 = 316.; // Leave the header buttons accessible.
-const MIN_HEIGHT: f64 = FRAME_HEIGHT + LINE_HEIGHT;
+
+pub(super) fn line_height(font_size: f64) -> f64 {
+    (font_size * 1.5).round()
+}
+
+fn min_height(font_size: f64) -> f64 {
+    FRAME_HEIGHT + line_height(font_size)
+}
 
 /// Keep the offset from the normal placement so the popup still follows the selection.
 #[derive(Default)]
@@ -35,6 +40,7 @@ pub(super) struct Drag {
     handle: Handle,
     origin: Point<Pixels>,
     start: Rect,
+    min_height: f64,
 }
 
 fn fit(mut r: Rect, bounds: Rect) -> Rect {
@@ -70,12 +76,14 @@ impl Drag {
         }
         match edge {
             Top | TopLeft | TopRight => {
-                let delta = dy.clamp(bounds.y - r.y, (r.h - MIN_HEIGHT).max(0.));
+                let delta = dy.clamp(bounds.y - r.y, (r.h - self.min_height).max(0.));
                 r.y += delta;
                 r.h -= delta;
             }
             Bottom | BottomLeft | BottomRight => {
-                r.h = (r.h + dy).max(MIN_HEIGHT).min(bounds.y + bounds.h - r.y);
+                r.h = (r.h + dy)
+                    .max(self.min_height)
+                    .min(bounds.y + bounds.h - r.y);
             }
             _ => {}
         }
@@ -126,6 +134,7 @@ impl Handle {
                         handle: self,
                         origin: e.position,
                         start: r,
+                        min_height: min_height(s.translation_font_size()),
                     }));
                 }
                 cx.notify();
@@ -135,29 +144,41 @@ impl Handle {
 }
 
 impl Reader {
+    pub(super) fn translation_font_size(&self) -> f64 {
+        f64::from(self.settings.active.font_size())
+    }
+
     pub(super) fn popup_rect(&self, v: &Layout, text: &SharedString, w: &Window) -> Option<Rect> {
         let bounds = v.overlay_bounds();
+        let font_size = self.translation_font_size();
         let placement = &self.popup_placement;
         let (width, height) = placement
             .size
-            .unwrap_or_else(|| Self::auto_popup_size(bounds, text, w));
+            .map(|(w, h)| (w, h.max(min_height(font_size))))
+            .unwrap_or_else(|| Self::auto_popup_size(bounds, text, font_size, w));
         let mut r = v.selection_overlay(&self.selection, width, height)?;
         r.x += placement.dx;
         r.y += placement.dy;
         Some(fit(r, bounds))
     }
 
-    fn auto_popup_size(bounds: Rect, text: &SharedString, w: &Window) -> (f64, f64) {
+    fn auto_popup_size(
+        bounds: Rect,
+        text: &SharedString,
+        font_size: f64,
+        w: &Window,
+    ) -> (f64, f64) {
         // Match the body font, line height and wrapping. Count both explicit
         // newlines and soft wraps, widening tall paragraphs before scrolling.
         let mut width = 366_f64.min(bounds.w);
+        let line_height = line_height(font_size);
         let mut run = w.text_style().to_run(text.len());
         run.font = font("Microsoft YaHei UI");
         let height = loop {
             let wrap = p((width - FRAME_WIDTH).max(1.));
             let Ok(lines) = w.text_system().shape_text(
                 text.clone(),
-                p(FONT_SIZE),
+                p(font_size),
                 std::slice::from_ref(&run),
                 Some(wrap),
                 None,
@@ -167,7 +188,7 @@ impl Reader {
             let mut height = FRAME_HEIGHT;
             let mut longest = 0_f64;
             for line in &lines {
-                height += num(line.size(p(LINE_HEIGHT)).height);
+                height += num(line.size(p(line_height)).height);
                 longest = longest.max(num(line.unwrapped_layout.width));
             }
             let useful_width = (longest.ceil() + FRAME_WIDTH).min(bounds.w);
@@ -240,7 +261,7 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drag, Handle, MIN_HEIGHT, MIN_WIDTH, Rect, ResizeEdge, p, point};
+    use super::{Drag, Handle, MIN_WIDTH, Rect, ResizeEdge, line_height, min_height, p, point};
     use ResizeEdge::*;
 
     const BOUNDS: Rect = Rect {
@@ -250,7 +271,7 @@ mod tests {
         h: 600.,
     };
 
-    fn drag(handle: Handle, dx: f64, dy: f64, bounds: Rect) -> Rect {
+    fn drag_with_font(handle: Handle, dx: f64, dy: f64, bounds: Rect, font_size: f64) -> Rect {
         let start = Rect {
             x: 100.,
             y: 150.,
@@ -261,8 +282,13 @@ mod tests {
             handle,
             origin: point(p(200.), p(300.)),
             start,
+            min_height: min_height(font_size),
         }
         .frame(point(p(200. + dx), p(300. + dy)), bounds)
+    }
+
+    fn drag(handle: Handle, dx: f64, dy: f64, bounds: Rect) -> Rect {
+        drag_with_font(handle, dx, dy, bounds, 16.)
     }
 
     #[test]
@@ -296,9 +322,14 @@ mod tests {
 
     #[test]
     fn resizing_keeps_the_header_and_one_line_inside_the_viewport() {
+        assert_eq!(line_height(16.), 24.);
+        assert_eq!(line_height(24.), 36.);
         let r = drag(Handle::Edge(TopLeft), 999., 999., BOUNDS);
-        assert_eq!((r.w, r.h), (MIN_WIDTH, MIN_HEIGHT));
+        assert_eq!((r.w, r.h), (MIN_WIDTH, min_height(16.)));
         assert_eq!((r.x + r.w, r.y + r.h), (500., 390.));
+        let larger = drag_with_font(Handle::Edge(TopLeft), 999., 999., BOUNDS, 24.);
+        assert_eq!((larger.w, larger.h), (MIN_WIDTH, min_height(24.)));
+        assert!(larger.h > r.h);
         let r = drag(Handle::Edge(BottomRight), 999., 999., BOUNDS);
         assert_eq!((r.x + r.w, r.y + r.h), (914., 614.));
         let small = Rect {
