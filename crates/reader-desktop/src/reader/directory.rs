@@ -122,8 +122,12 @@ impl Reader {
                         .font_weight(FontWeight::MEDIUM)
                         .shadow_sm()
                 })
-                .when(!active, |d| {
-                    d.hover(|s| s.bg(rgb(0xe0e9f4)).text_color(rgb(INK)))
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.bg(rgb(0xe0e9f4)).text_color(rgb(INK))
+                    }
                 })
                 .child(icon(glyph, 14.))
                 .child(title)
@@ -205,7 +209,7 @@ impl Reader {
         list
     }
 
-    fn outline_row(&self, tree: &Outline, id: usize, cx: &Context<Self>) -> Div {
+    fn outline_row(&self, tree: &Outline, id: usize, cx: &Context<Self>) -> Stateful<Div> {
         let entry = tree.entry(id);
         let open = tree.branch(id);
         let selected = tree.selected() == Some(id);
@@ -267,6 +271,7 @@ impl Reader {
                     .on_click(cx.listener(move |s, _, _, cx| s.activate_bookmark(id, false, cx)))
             });
         row()
+            .id(("outline-row", id))
             .left(p(INSET))
             .right(p(BAR_HIT))
             .pl(p(indent))
@@ -277,7 +282,9 @@ impl Reader {
             .when(entry.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(!enabled, |d| d.text_color(rgb(MUTED)))
             .when(selected, |d| d.bg(rgb(0xe1effe)).text_color(rgb(BLUE)))
-            .when(!selected && enabled, |d| d.hover(|s| s.bg(rgb(0xeaf2fa))))
+            .when(enabled, |d| {
+                d.hover(move |s| if selected { s } else { s.bg(rgb(0xeaf2fa)) })
+            })
             .child(marker)
             .child(label)
     }
@@ -297,5 +304,246 @@ impl Reader {
             eprintln!("toggle={id} rows={}", tree.visible().len());
         }
         cx.notify();
+    }
+}
+
+#[cfg(all(test, feature = "ui-test"))]
+mod tests {
+    use super::{HEADER, INSET, ROW, Reader, TOP, TREE_ROW, Tab, p};
+    use gpui_kit::{
+        AppContext as _, Background, Bounds, Pixels, Result, TestAppContext, VisualTestContext,
+        WindowBounds, WindowOptions, point, px, rgb, size,
+    };
+    use reader_app::{OpenError, history::History};
+    use reader_core::{Bookmark, Destination, PageSize, RenderSpec, Selection, SelectionRequest};
+    use reader_view_logic::Layout;
+    use std::path::{Path, PathBuf};
+
+    struct NoopStore;
+    impl reader_app::history::HistoryStore for NoopStore {
+        fn profile(&mut self) -> Result<Option<reader_app::settings::StoredProfile>> {
+            Ok(None)
+        }
+        fn replace_profile(
+            &mut self,
+            _: &reader_app::settings::StoredProfile,
+        ) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn execute(
+            &mut self,
+            _: reader_app::history::Command,
+        ) -> Result<Vec<reader_app::history::Entry>> {
+            Ok(Vec::new())
+        }
+        fn record(
+            &mut self,
+            _: PathBuf,
+            _: Option<[u8; 32]>,
+            _: usize,
+        ) -> Result<reader_app::history::Recorded> {
+            Ok(reader_app::history::Recorded {
+                id: 1,
+                progress: None,
+            })
+        }
+        fn save(&mut self, _: i64, _: reader_core::ReadingProgress) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct NoopEngine;
+    impl reader_app::DocumentEngine for NoopEngine {
+        fn open(&mut self, _: &Path, _: Option<&str>) -> Result<reader_app::Document, OpenError> {
+            unreachable!()
+        }
+        fn measure(&self, _: usize, _: usize) -> Result<Vec<PageSize>> {
+            Ok(Vec::new())
+        }
+        fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+            Ok(Vec::new())
+        }
+        fn locate(&self, _: Destination) -> Result<reader_core::PageOffset> {
+            Ok(reader_core::PageOffset::default())
+        }
+        fn render(&self, _: RenderSpec) -> Result<reader_core::PageBitmap> {
+            unreachable!()
+        }
+        fn select(&self, _: SelectionRequest) -> Result<Selection> {
+            unreachable!()
+        }
+        fn search(
+            &self,
+            _: usize,
+            _: &reader_app::SearchQuery,
+            _: usize,
+        ) -> Result<Vec<reader_core::SearchMatch>> {
+            Ok(Vec::new())
+        }
+        fn close(&mut self) {}
+    }
+
+    fn hover_quad_ys(cx: &mut VisualTestContext, color: u32) -> Vec<(f32, f32, f32, f32)> {
+        let target: Background = rgb(color).into();
+        let mut rects = Vec::new();
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            for quad in window.painted_quads() {
+                if quad.background == target {
+                    let rect = (
+                        quad.bounds.origin.x.as_f32() / scale,
+                        quad.bounds.origin.y.as_f32() / scale,
+                        quad.bounds.size.width.as_f32() / scale,
+                        quad.bounds.size.height.as_f32() / scale,
+                    );
+                    // GPUI slices rounded quads into multiple masked primitives sharing bounds.
+                    if !rects.contains(&rect) {
+                        rects.push(rect);
+                    }
+                }
+            }
+        });
+        rects
+    }
+
+    fn row_center_y(index: usize) -> Pixels {
+        p(TOP + HEADER + INSET + (index as f64 + 0.5) * TREE_ROW)
+    }
+
+    #[gpui_kit::test]
+    fn outline_and_sidebar_hover_follows_mouse_immediately(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (commands, updates, _bg) = reader_app::start(
+            |worker| {
+                let mut engine = NoopEngine;
+                worker.run(&mut engine);
+                Ok(())
+            },
+            reader_ai::ChatCompletions::default(),
+        );
+        let (history, _storage) = History::start(|| Ok(NoopStore));
+        let preferences = reader_app::settings::Preferences::new(history.clone(), reader_ai::Vault);
+
+        let window = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1140.), px(800.)),
+                ))),
+                ..Default::default()
+            };
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    let mut reader =
+                        Reader::new(None, commands, updates, history, preferences, window, cx);
+                    let page = PageSize { w: 612., h: 792. };
+                    let view = Layout::new(20, &[page; 20], 862., 687.);
+                    let dest = |page| {
+                        Some(Destination {
+                            page,
+                            left: None,
+                            top: None,
+                        })
+                    };
+                    let bookmarks = vec![
+                        Bookmark {
+                            title: "第一章 概述".into(),
+                            depth: 0,
+                            target: dest(0),
+                        },
+                        Bookmark {
+                            title: "第二章 短标题".into(),
+                            depth: 0,
+                            target: dest(1),
+                        },
+                        Bookmark {
+                            title: "第三章 这是一个会被截断并触发工具提示的超长目录标题示例".into(),
+                            depth: 0,
+                            target: dest(2),
+                        },
+                        Bookmark {
+                            title: "第四章 无目标且无子级".into(),
+                            depth: 0,
+                            target: None,
+                        },
+                    ];
+                    reader.directory.tab = Tab::Outline;
+                    reader.directory.loaded(Ok(bookmarks), &view);
+                    reader.view = Some(view);
+                    reader
+                })
+            })
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+
+        // Initially no outline row is hovered.
+        assert!(hover_quad_ys(&mut cx, 0xeaf2fa).is_empty());
+
+        // Move onto short label (row 1): must redraw and highlight immediately without waiting.
+        cx.simulate_mouse_move(point(px(120.), row_center_y(1)), None, Default::default());
+        let ys = hover_quad_ys(&mut cx, 0xeaf2fa);
+        assert_eq!(
+            ys.len(),
+            1,
+            "short outline row should highlight immediately: {ys:?}"
+        );
+        assert!((ys[0].1 - (TOP + HEADER + INSET + TREE_ROW) as f32).abs() < 1.5);
+
+        // Move onto long clipped label (row 2, which also has a tooltip): must follow immediately.
+        cx.simulate_mouse_move(point(px(120.), row_center_y(2)), None, Default::default());
+        let ys = hover_quad_ys(&mut cx, 0xeaf2fa);
+        assert_eq!(
+            ys.len(),
+            1,
+            "clipped outline row should highlight immediately without waiting for tooltip: {ys:?}"
+        );
+        assert!((ys[0].1 - (TOP + HEADER + INSET + 2. * TREE_ROW) as f32).abs() < 1.5);
+
+        // Click row 2 to select it, then click row 1, then move straight back to row 2.
+        cx.simulate_click(point(px(120.), row_center_y(2)), Default::default());
+        cx.simulate_mouse_move(point(px(120.), row_center_y(1)), None, Default::default());
+        cx.simulate_click(point(px(120.), row_center_y(1)), Default::default());
+        cx.simulate_mouse_move(point(px(120.), row_center_y(2)), None, Default::default());
+        let ys = hover_quad_ys(&mut cx, 0xeaf2fa);
+        assert_eq!(
+            ys.len(),
+            1,
+            "previously selected row should still highlight immediately on re-entry: {ys:?}"
+        );
+        assert!((ys[0].1 - (TOP + HEADER + INSET + 2. * TREE_ROW) as f32).abs() < 1.5);
+
+        // Move onto disabled row (row 3) clears hover highlight.
+        cx.simulate_mouse_move(point(px(120.), row_center_y(3)), None, Default::default());
+        assert!(hover_quad_ys(&mut cx, 0xeaf2fa).is_empty());
+
+        // Switch to thumbnails tab (current_page is page index 1).
+        cx.simulate_click(point(px(65.), px(106.)), Default::default());
+        // Hovering the active thumbnail keeps its selected style; an inactive thumbnail highlights immediately.
+        cx.simulate_mouse_move(
+            point(px(80.), p(TOP + HEADER + 1.5 * ROW)),
+            None,
+            Default::default(),
+        );
+        assert!(hover_quad_ys(&mut cx, 0xeaf2fa).is_empty());
+        cx.simulate_mouse_move(
+            point(px(80.), p(TOP + HEADER + 2.5 * ROW)),
+            None,
+            Default::default(),
+        );
+        assert_eq!(
+            hover_quad_ys(&mut cx, 0xeaf2fa).len(),
+            1,
+            "thumbnail card should highlight immediately on hover"
+        );
+        // Hovering the directory scrollbar thumb highlights immediately.
+        cx.simulate_mouse_move(point(px(163.), px(150.)), None, Default::default());
+        assert!(
+            !hover_quad_ys(&mut cx, 0x617a96).is_empty(),
+            "directory scrollbar thumb should highlight immediately on hover"
+        );
     }
 }

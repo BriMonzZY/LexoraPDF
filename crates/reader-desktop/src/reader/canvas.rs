@@ -54,16 +54,22 @@ impl Reader {
         (frame.spec.w >= target.w && frame.spec.h >= target.h).then_some(frame)
     }
 
-    pub(super) fn scrollbar(&self, v: &Layout, target: ScrollTarget) -> Option<Div> {
+    pub(super) fn scrollbar(&self, v: &Layout, target: ScrollTarget) -> Option<Stateful<Div>> {
         let bar = target.bar(v, &self.directory)?;
         let active =
             matches!(self.gesture, Some(Gesture::Bar { target: held, .. }) if held == target);
+        let id = match target {
+            ScrollTarget::Directory => "scrollbar-directory",
+            ScrollTarget::Vertical => "scrollbar-vertical",
+            ScrollTarget::Horizontal => "scrollbar-horizontal",
+        };
         let thumb = div()
+            .id(id)
             .absolute()
             .bg(if active { rgb(BLUE) } else { rgba(0x7b8b9cc0) })
             .cursor_pointer()
             .rounded_full()
-            .when(!active, |d| d.hover(|s| s.bg(rgb(0x617a96))));
+            .hover(move |s| if active { s } else { s.bg(rgb(0x617a96)) });
         Some(if target == ScrollTarget::Horizontal {
             thumb
                 .bottom(p(4.))
@@ -94,6 +100,7 @@ impl Reader {
                 );
             }
             let card = column()
+                .id(("thumbnail", page))
                 .absolute()
                 .items_center()
                 .justify_center()
@@ -103,7 +110,7 @@ impl Reader {
                 .h(p(ROW))
                 .cursor_pointer()
                 .text_color(rgb(if active { BLUE } else { MUTED }))
-                .hover(|s| s.bg(rgb(0xeaf2fa)))
+                .hover(move |s| if active { s } else { s.bg(rgb(0xeaf2fa)) })
                 .when(active, |s| {
                     s.bg(rgb(0xe8f2fe)).child(
                         div()
