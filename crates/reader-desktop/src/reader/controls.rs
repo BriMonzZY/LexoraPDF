@@ -77,6 +77,21 @@ impl Reader {
         .detach();
     }
 
+    // GPUI dispatches its Copy action before raw key events. Keep both kinds
+    // of selection on the reader's clipboard path and leave inputs alone.
+    pub(super) fn copy_selection(
+        &mut self,
+        _: &base::input::Copy,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus.is_focused(w) && !self.settings.visible() && !self.history.visible {
+            self.command(Action::Copy, w, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     pub(super) fn command(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         use self::Action::*;
         w.focus(&self.focus, cx);
@@ -107,8 +122,14 @@ impl Reader {
                 // Ctrl+C can arrive before PDFium returns the final mouse-up range.
                 self.copy_when_ready =
                     self.selection_request.is_some() && self.resolved != self.revision;
-                if !self.copy_when_ready && !self.selection.text.is_empty() {
-                    copy_text(&self.selection.text, cx);
+                let translated = base::TextSelection::selected_text(w, cx);
+                let text = if translated.is_empty() {
+                    &self.selection.text
+                } else {
+                    &translated
+                };
+                if !self.copy_when_ready && !text.is_empty() {
+                    copy_text(text, cx);
                     self.copied = true;
                     self.translation_copied = false;
                 }
@@ -235,7 +256,6 @@ impl Reader {
             match key {
                 "o" => Open,
                 "w" => Close,
-                "c" => Copy,
                 "+" | "=" | "add" => Zoom(1.2),
                 "-" | "subtract" => Zoom(1. / 1.2),
                 "0" => Actual,
@@ -295,23 +315,50 @@ impl Reader {
         cx.notify();
     }
 
+    fn scroll_target(&self, v: &Layout, x: f64, y: f64) -> Option<ScrollTarget> {
+        if self.sidebar && x < 0. {
+            (y >= HEADER && x >= -BAR_HIT).then_some(ScrollTarget::Directory)
+        } else if x >= v.width - BAR_HIT && v.max_y() > 0. {
+            Some(ScrollTarget::Vertical)
+        } else if y >= v.height - BAR_HIT && v.max_x() > 0. {
+            Some(ScrollTarget::Horizontal)
+        } else {
+            None
+        }
+    }
+
+    fn text_hit(&self, hit: Hit) -> Option<Hit> {
+        let frame = self.sharp_page_frame(self.view.as_ref()?, hit.spec.page)?;
+        frame.text.snap(hit)
+    }
+
+    pub(super) fn paper_cursor(&self, point: Point<Pixels>) -> CursorStyle {
+        match self.gesture {
+            Some(Gesture::Selecting { .. }) => return CursorStyle::IBeam,
+            Some(_) => return CursorStyle::Arrow,
+            None => {}
+        }
+        let x = num(point.x) - self.left();
+        let y = num(point.y) - self.top();
+        if let Some(v) = &self.view
+            && self.scroll_target(v, x, y).is_none()
+            && let Some(hit) = v.hit(x, y, self.dpi, false)
+            && self.text_hit(hit).is_some()
+        {
+            CursorStyle::IBeam
+        } else {
+            CursorStyle::Arrow
+        }
+    }
+
     pub(super) fn down(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
         let x = num(event.position.x) - self.left();
         let y = num(event.position.y) - self.top();
-        let Some(v) = &mut self.view else { return };
-        let target = if self.sidebar && x < 0. {
-            (y >= HEADER && x >= -BAR_HIT).then_some(ScrollTarget::Directory)
-        } else if x >= v.width - BAR_HIT && v.max_y() > 0. {
-            Some(ScrollTarget::Vertical)
-        } else if y >= v.height - BAR_HIT {
-            Some(ScrollTarget::Horizontal)
-        } else {
-            None
-        };
+        let Some(v) = &self.view else { return };
         if event.button == MouseButton::Middle {
             self.gesture = Some(Gesture::Pan(event.position));
-        } else if let Some(target) = target
+        } else if let Some(target) = self.scroll_target(v, x, y)
             && let Some(bar) = target.bar(v, &self.directory)
         {
             let offset = bar.grab(target.cursor(x, y));
@@ -322,12 +369,18 @@ impl Reader {
                 return;
             }
             let page = ((y - HEADER + self.directory.y()) / ROW) as usize;
-            if page < v.count() {
+            if let Some(v) = &mut self.view
+                && page < v.count()
+            {
                 v.jump(page);
                 self.current = usize::MAX;
             }
         } else {
-            let hit = v.hit(x, y, self.dpi, false);
+            // Only the press chooses the gesture. Dragging across whitespace
+            // must still extend a selection, and crossing text must keep panning.
+            let hit = v
+                .hit(x, y, self.dpi, false)
+                .and_then(|hit| self.text_hit(hit));
             self.reset_selection();
             if let Some(anchor) = hit {
                 if event.click_count == 2 {
@@ -337,6 +390,8 @@ impl Reader {
                     anchor,
                     origin: event.position,
                 });
+            } else {
+                self.gesture = Some(Gesture::Pan(event.position));
             }
         }
         cx.notify();
@@ -357,12 +412,16 @@ impl Reader {
                     v.scroll_to(v.x, v.y + (y - y.clamp(0., v.height)).clamp(-48., 48.));
                 }
                 if let Some(head) = v.hit(x, y, self.dpi, true) {
+                    // Keep PDFium's line-end fallback for drags into a margin.
+                    let head = self.text_hit(head).unwrap_or(head);
                     self.request_selection(SelectionRequest::Drag { anchor, head });
                 }
             }
             Some(Gesture::Pan(old)) => {
-                v.scroll_to(v.x + num(old.x - point.x), v.y + num(old.y - point.y));
-                self.gesture = Some(Gesture::Pan(point));
+                if old != point {
+                    v.scroll_to(v.x + num(old.x - point.x), v.y + num(old.y - point.y));
+                    self.gesture = Some(Gesture::Pan(point));
+                }
             }
             Some(Gesture::Bar { target, offset }) => {
                 if let Some(bar) = target.bar(v, &self.directory) {

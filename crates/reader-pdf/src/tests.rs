@@ -17,6 +17,7 @@ fn hit(page: usize, x: f64, y: f64, scale: f64) -> Hit {
         .0,
         u: x / w,
         v: y / h,
+        character: None,
     }
 }
 
@@ -37,6 +38,52 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
     assert_eq!(doc.first[2], PageSize { w: 680., h: 420. });
     let bitmap = engine.render(hit(0, 0., 0., 1.).spec)?;
     assert_eq!(bitmap.bgra.len(), 612 * 792 * 4);
+    let snap = |x, y| bitmap.text.snap(hit(0, x, y, 1.));
+    assert!(snap(52., 216.).is_none()); // between lines
+    assert!(snap(560., 203.).is_none()); // right margin
+    assert!(snap(52., 45.).is_none()); // blue square
+    let start = snap(45.5, 203.).unwrap(); // just before the first A
+    let above = snap(92., 194.).unwrap(); // above the ink of the lowercase e
+    assert_eq!(engine.select(Word(above))?.text, "page");
+    assert_eq!(
+        engine
+            .select(Drag {
+                anchor: start,
+                head: above
+            })?
+            .text,
+        "A page"
+    );
+    assert_eq!(
+        engine
+            .select(Drag {
+                anchor: above,
+                head: start
+            })?
+            .text,
+        "A page"
+    );
+    // Both halves of the space are usable, without capturing the next letter.
+    assert_eq!(engine.select(Word(snap(60., 203.).unwrap()))?.text, "A");
+    assert_eq!(engine.select(Word(snap(62., 203.).unwrap()))?.text, "page");
+    for x in 49..=318 {
+        assert!(snap(x as f64, 203.).is_some(), "gap at x={x}");
+    }
+    let thumb = engine.render(RenderSpec {
+        thumbnail: true,
+        ..hit(0, 0., 0., 0.15).spec
+    })?;
+    assert!(thumb.text.glyphs.is_empty());
+    let chinese = engine.render(hit(1, 0., 0., 1.5).spec)?;
+    let han = |x, y| chinese.text.snap(hit(1, x, y, 1.5));
+    assert_eq!(engine.select(Word(han(41., 178.).unwrap()))?.text, "沿");
+    assert_eq!(engine.select(Word(han(156., 184.).unwrap()))?.text, "一");
+    assert_eq!(engine.select(Word(han(166., 178.).unwrap()))?.text, "行");
+    assert_eq!(engine.select(Word(han(190., 175.).unwrap()))?.text, "。");
+    assert!(han(240., 178.).is_none());
+    let landscape = engine.render(hit(2, 0., 0., 1.).spec)?;
+    assert!(landscape.text.snap(hit(2, 46., 195., 1.)).is_some());
+    assert!(landscape.text.snap(hit(2, 460., 195., 1.)).is_none());
     let offset = (45 * 612 + 52) * 4;
     assert_eq!(&bitmap.bgra[offset..offset + 4], &[193, 100, 18, 255]);
     let query = |s: &str, match_case| SearchQuery {
@@ -69,10 +116,17 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         assert_eq!(&turned.bgra[at..at + 4], &[193, 100, 18, 255]);
         let pick = |x, y| {
             let (u, v) = rotation.point(x / 612., y / 792.);
-            Hit { spec, u, v }
+            Hit {
+                spec,
+                u,
+                v,
+                character: None,
+            }
         };
+        let anchor = turned.text.snap(pick(45.5, 203.)).unwrap();
+        assert!(turned.text.snap(pick(560., 203.)).is_none());
         let selected = engine.select(Drag {
-            anchor: pick(52., 203.),
+            anchor,
             head: pick(110., 227.),
         })?;
         assert!(
@@ -88,7 +142,7 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         thumbnail: false,
         rotation: Rotation::R0,
     })?;
-    assert!(!empty.has_text);
+    assert!(empty.text.glyphs.is_empty());
     for scale in [1., 1.5, 2.] {
         let a = hit(0, 52., 203., scale);
         let b = hit(0, 110., 227., scale);
@@ -157,6 +211,7 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         spec: empty.spec,
         u: 0.5,
         v: 0.5,
+        character: None,
     };
     assert!(
         engine
@@ -184,6 +239,7 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
                 .0,
                 u: x / 540.,
                 v: y / 400.,
+                character: None,
             };
             let a = pick(48., 173.);
             let b = pick(213., 205.);

@@ -460,12 +460,16 @@ impl Reader {
                     "已选择 {} 个字符    Ctrl + C 复制",
                     self.selection.text.chars().count()
                 )
-            } else if self.cache.get(i, false).is_some_and(|f| !f.has_text) {
+            } else if self
+                .cache
+                .get(i, false)
+                .is_some_and(|f| f.text.glyphs.is_empty())
+            {
                 "本页无可提取文字".into()
             } else if self.limited {
                 "已限制单页渲染分辨率".into()
             } else if wide {
-                "Ctrl + 滚轮缩放     ·     拖动选择文字".into()
+                "Ctrl + 滚轮缩放     ·     空白处拖动页面，文字上拖选".into()
             } else {
                 String::new()
             };
@@ -548,6 +552,7 @@ impl Render for Reader {
             .text_color(rgb(INK))
             .text_size(p(14.))
             .font_family("Microsoft YaHei UI")
+            .on_action(cx.listener(Self::copy_selection))
             .capture_key_down(cx.listener(Self::shortcuts))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::motion))

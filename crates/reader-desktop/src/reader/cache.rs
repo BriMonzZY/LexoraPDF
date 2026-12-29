@@ -1,11 +1,11 @@
 use gpui_kit::{RenderImage, Window};
-use reader_core::{CACHE_BYTES, PageBitmap, RenderSpec};
+use reader_core::{CACHE_BYTES, GlyphBounds, PageBitmap, RenderSpec, TextHitMap};
 use std::{collections::HashMap, sync::Arc};
 
 pub struct Frame {
     pub spec: RenderSpec,
     pub image: Arc<RenderImage>,
-    pub has_text: bool,
+    pub text: TextHitMap,
     bytes: usize,
 }
 
@@ -60,10 +60,10 @@ impl Cache {
     pub fn insert(&mut self, bitmap: PageBitmap, wanted: &[RenderSpec], window: &mut Window) {
         let spec = bitmap.spec;
         let key = (spec.page, spec.thumbnail);
-        let bytes = bitmap.bgra.len();
-        if spec.bytes() != Some(bytes) {
+        if spec.bytes() != Some(bitmap.bgra.len()) {
             return;
         }
+        let bytes = bitmap.bgra.len() + bitmap.text.glyphs.capacity() * size_of::<GlyphBounds>();
         self.remove(key, window);
         // Prefer discarding obsolete resolutions and distant pages before
         // anything visible. A zoom preview lives until its replacement arrives.
@@ -88,7 +88,7 @@ impl Cache {
                 spec,
                 image,
                 bytes,
-                has_text: bitmap.has_text,
+                text: bitmap.text,
             },
         );
         self.bytes += bytes;

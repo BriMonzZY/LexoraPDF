@@ -93,6 +93,35 @@ def run(name, doc, commands, *, user_dir=None, expect_pdf=True, options=None):
 
 def smoke():
     trace = run(
+        "pointer",
+        FIXTURE,
+        [
+            "move 310 371", "wait 100",  # first A
+            "move 310 389", "wait 100",  # between two lines
+            "move 323 371", "wait 100",  # space between A and page
+            "move 310 371", "wait 100",
+            "scroll 310 371 0 -18", "wait 100",  # same pointer, paper moved
+            "key home", "wait 120",
+            "down 840 371",  # right margin
+            "move 310 251", "wait 120",  # pan 120 px, now over the A
+            "up 310 251", "wait 100",
+            "click 364 239 count=2", "wait 150",  # above the e in page
+            "drag 302 251 to 820 251 duration=200",  # just left of A into the margin
+            "wait 200",
+        ],
+        options={"LEXORA_TEST_CURSOR": "1"},
+    )
+    assert "paper_cursor=IBeam at=310,371 scroll_y=0" in trace
+    assert "paper_cursor=Arrow at=310,389 scroll_y=0" in trace
+    assert "paper_cursor=IBeam at=323,371 scroll_y=0" in trace
+    assert "paper_cursor=Arrow at=310,371 scroll_y=18" in trace
+    pan, released, selection = trace.partition("paper_cursor=IBeam at=310,251 scroll_y=120")
+    assert released and "paper_cursor=Arrow at=310,251 scroll_y=120" in pan
+    assert "selected=" not in pan
+    assert "selected=4 rects=1" in selection and "selected=40 rects=1" in selection
+    assert "paper_cursor=Arrow at=820,251 scroll_y=120" in selection
+
+    trace = run(
         "interaction",
         FIXTURE,
         [
@@ -204,6 +233,10 @@ def translation():
             "wait 500",
             "find id:translation-text",
             "screenshot target/translation.png",
+            # Select the first four characters, then drag backwards across
+            # the newline from after 每行文字 to after 一.
+            "drag 485 489 to 548 489", "key ctrl-c",
+            "drag 548 513 to 500 489", "key ctrl-c",
             "click id:copy-translation",
             "find id:copy-translation",
             "key ctrl-c",
@@ -213,6 +246,7 @@ def translation():
             "drag 310 371 to 700 403",
             "wait 180",
             "find id:translation-text",
+            "drag 485 489 to 548 489",
             "key escape",
             "find id:translation-popup",
             "key ctrl-c",
@@ -235,7 +269,9 @@ def translation():
     assert (
         trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
     )
-    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["82", "32", "82", "82"]
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == [
+        "82", "4", "21", "32", "82", "82"
+    ]
 
     trace, found = scenario(
         "translation-order",
@@ -427,6 +463,7 @@ def translation():
             "drag 352 331 to 883 415", "wait 550", *inspect,
             "drag id:resize-bottom-right to 1095 576 duration=300", *inspect,
             "scroll 820 543 0 -200", "wait 300", *inspect,
+            "drag 706 563 to 753 563", "key ctrl-c",  # 另起一 on the scrolled last line
             "click id:resize-bottom-right count=2", "wait 200", *inspect,
             "drag id:resize-top-left to 590 370 duration=240",
             "find id:translation-popup",
@@ -449,6 +486,7 @@ def translation():
     assert abs(expanded["x"] + expanded["width"] - auto["x"] - auto["width"]) < 1
     assert wider["width"] > expanded["width"] and wider["height"] == expanded["height"]
     assert trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["3"]
 
     paragraph = (
         "一个页面由许多细小的设计决定构成。读者在屏幕上阅读长文时，每读完一行，"
@@ -516,6 +554,7 @@ def translation():
             "wait 450",
             "find id:translation-text",
             "screenshot target/translation-chinese.png",
+            "click 355 465 count=2", "key ctrl-c",  # Read
             "key end",
             "wait 250",
             "drag 522 461 to 720 500",
@@ -527,6 +566,7 @@ def translation():
     assert found[0][0]["bounds"]["y"] > found[1][0]["bounds"]["y"]
     assert trace.count("selected=40 rects=5") >= 2
     assert "translation_cache_hit" in trace and "selected=20 rects=2" in trace
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["4"]
     assert found[2][0]["label"].startswith("Read the first line in the left column."), (
         found
     )

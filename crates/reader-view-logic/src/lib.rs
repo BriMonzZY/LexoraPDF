@@ -332,6 +332,7 @@ impl Layout {
             spec: self.raster(page, dpi).0,
             u: u.clamp(0., 1.),
             v: v.clamp(0., 1.),
+            character: None,
         })
     }
 

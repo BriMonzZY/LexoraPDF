@@ -201,7 +201,12 @@ impl Reader {
                     .aria_label(text.clone())
                     // Windows UI Automation reads a static label's name from its value.
                     .aria_value(text.clone())
-                    .child(text)
+                    .when(ready, |d| d.cursor_text())
+                    .child(if ready {
+                        base::SelectableText::new("translation-selection", text).into_any_element()
+                    } else {
+                        text.into_any_element()
+                    })
                     .test_support(),
             )
             .overflow_y_scrollbar()
@@ -224,7 +229,12 @@ impl Reader {
                 .overflow_hidden()
                 .occlude()
                 .cursor_default()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // Occlusion shields the PDF, but the window's text selection layer
+                // still needs the left press, even when a search field had focus.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, w, cx| w.focus(&s.focus, cx)),
+                )
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(header)

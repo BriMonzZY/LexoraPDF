@@ -11,7 +11,7 @@ mod translation;
 mod ui;
 
 use crate::APP_NAME;
-use cache::Cache;
+use cache::{Cache, Frame};
 use directory::{Directory, HEADER, Tab};
 use gpui_kit::{
     component::{

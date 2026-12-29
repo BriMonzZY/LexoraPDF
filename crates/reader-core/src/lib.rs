@@ -172,7 +172,72 @@ pub struct PageBitmap {
     pub spec: RenderSpec,
     /// Opaque, tightly packed BGRA. The document thread owns no part of this buffer.
     pub bgra: Vec<u8>,
-    pub has_text: bool,
+    pub text: TextHitMap,
+}
+
+/// Three corners of the displayed bitmap in PDF points define its inverse
+/// transform, including the crop box and both kinds of page rotation.
+#[derive(Default)]
+pub struct TextHitMap {
+    pub top_left: (f32, f32),
+    pub top_right: (f32, f32),
+    pub bottom_left: (f32, f32),
+    pub glyphs: Vec<GlyphBounds>,
+}
+
+pub struct GlyphBounds {
+    /// Original PDFium character index, including skipped whitespace.
+    pub index: usize,
+    pub cell: GlyphRect,
+    pub target: GlyphRect,
+}
+
+pub struct GlyphRect {
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+impl GlyphRect {
+    fn contains(&self, x: f32, y: f32) -> bool {
+        self.bottom <= y && y <= self.top && self.left <= x && x <= self.right
+    }
+}
+
+impl TextHitMap {
+    /// Return the same character for hover, drag and double-click, even when
+    /// the pointer is in a gap or near a short glyph's baseline.
+    pub fn snap(&self, hit: Hit) -> Option<Hit> {
+        let (x, y) = self.top_left;
+        let (rx, ry) = self.top_right;
+        let (bx, by) = self.bottom_left;
+        let x = x + hit.u as f32 * (rx - x) + hit.v as f32 * (bx - x);
+        let y = y + hit.u as f32 * (ry - y) + hit.v as f32 * (by - y);
+        // Prefer the cell under the pointer to a neighbour's padding. In a
+        // gap, use the closest edge, then the centre for overlapping cells.
+        let mut best = (f32::INFINITY, f32::INFINITY);
+        let mut character = None;
+        for g in &self.glyphs {
+            if !g.target.contains(x, y) {
+                continue;
+            }
+            let r = &g.cell;
+            let dx = (r.left - x).max(x - r.right).max(0.);
+            let dy = (r.bottom - y).max(y - r.top).max(0.);
+            let cx = x - (r.left + r.right) * 0.5;
+            let cy = y - (r.bottom + r.top) * 0.5;
+            let score = (dx * dx + dy * dy, cx * cx + cy * cy);
+            if score < best {
+                best = score;
+                character = Some(g.index);
+            }
+        }
+        character.map(|index| Hit {
+            character: Some(index),
+            ..hit
+        })
+    }
 }
 
 /// Point in a displayed page. Fractions refer to the rotated, cropped page,
@@ -182,6 +247,8 @@ pub struct Hit {
     pub spec: RenderSpec,
     pub u: f64,
     pub v: f64,
+    /// Available when the cached page resolved a specific selectable glyph.
+    pub character: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,8 +1,62 @@
 use super::{config, highlights};
 use anyhow::{Result, ensure};
 use pdfium_render::prelude::*;
-use reader_core::{Hit, Selection, SelectionRequest, SelectionSpan};
+use reader_core::{
+    GlyphBounds, GlyphRect, Hit, RenderSpec, Selection, SelectionRequest, SelectionSpan, TextHitMap,
+};
 use std::ops::Range;
+
+/// Keep PDFium on the document thread. Project only the three page corners,
+/// so building a map needs no per-character device conversions.
+pub(super) fn hit_map(page: &PdfPage<'_>, spec: RenderSpec) -> Result<TextHitMap> {
+    let cfg = config(spec);
+    let corner = |x, y| -> Result<_> {
+        let (x, y) = page.pixels_to_points(x, y, &cfg)?;
+        Ok((x.value, y.value))
+    };
+    let text = page.text()?;
+    let mut map = TextHitMap {
+        top_left: corner(0, 0)?,
+        top_right: corner(spec.w as i32, 0)?,
+        bottom_left: corner(0, spec.h as i32)?,
+        glyphs: Vec::new(),
+    };
+    for ch in text.chars().iter() {
+        if ch
+            .unicode_char()
+            .is_none_or(|c| c.is_whitespace() || c.is_control())
+        {
+            continue;
+        }
+        // The font cell covers short marks such as 一 and punctuation. Also
+        // allow a little space around the ink, without adding the full
+        // allowance on top of the font's existing ascenders and descenders.
+        let valid = |r: &PdfRect| r.width().value > 0. && r.height().value > 0.;
+        let ink = ch.tight_bounds().ok().filter(valid);
+        let cell = ch.loose_bounds().ok().filter(valid);
+        let Some(r) = cell.or(ink) else { continue };
+        let ink = ink.unwrap_or(r);
+        let pad = (r.width().value.max(r.height().value) * 0.24).clamp(2.5, 5.);
+        let cell = GlyphRect {
+            left: r.left().value,
+            right: r.right().value,
+            bottom: r.bottom().value,
+            top: r.top().value,
+        };
+        let target = GlyphRect {
+            left: (cell.left - 1.).min(ink.left().value - pad),
+            right: (cell.right + 1.).max(ink.right().value + pad),
+            bottom: (cell.bottom - 1.).min(ink.bottom().value - pad),
+            top: (cell.top + 1.).max(ink.top().value + pad),
+        };
+        map.glyphs.push(GlyphBounds {
+            index: ch.index(),
+            cell,
+            target,
+        });
+    }
+    Ok(map)
+}
 
 fn locate(
     page: &PdfPage<'_>,
@@ -10,6 +64,9 @@ fn locate(
     hit: Hit,
     head: bool,
 ) -> Result<Option<usize>> {
+    if let Some(index) = hit.character {
+        return Ok((index < chars.len()).then_some(index));
+    }
     let (x, y) = page.pixels_to_points(
         (hit.u * hit.spec.w as f64).round() as i32,
         (hit.v * hit.spec.h as f64).round() as i32,

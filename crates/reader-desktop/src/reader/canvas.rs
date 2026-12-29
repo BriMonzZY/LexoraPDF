@@ -1,6 +1,22 @@
 use super::*;
 
 impl Reader {
+    /// Returns a page image only when it has enough pixels for the current
+    /// viewport. During a zoom gesture the cache still contains the previous
+    /// raster for a short time. Stretching that image makes the page look
+    /// blurry, so keep the loading state until the target raster arrives.
+    pub(super) fn sharp_page_frame(&self, v: &Layout, page: usize) -> Option<&Frame> {
+        let frame = self.cache.get(page, false)?;
+        if frame.spec.rotation != v.rotation(page) {
+            return None;
+        }
+        let target = self
+            .wanted
+            .iter()
+            .find(|spec| !spec.thumbnail && spec.page == page)?;
+        (frame.spec.w >= target.w && frame.spec.h >= target.h).then_some(frame)
+    }
+
     pub(super) fn scrollbar(&self, v: &Layout, target: ScrollTarget) -> Option<Div> {
         let bar = target.bar(v, &self.directory)?;
         let active =
@@ -93,12 +109,7 @@ impl Reader {
             .bg(rgb(0xffffff))
             .shadow_md()
             .overflow_hidden();
-        if let Some(frame) = self.cache.get(page, false)
-            && frame.spec.rotation == v.rotation(page)
-        {
-            if frame.has_text {
-                layer = layer.cursor(CursorStyle::IBeam);
-            }
+        if let Some(frame) = self.sharp_page_frame(v, page) {
             layer = layer.child(
                 img(frame.image.clone())
                     .size_full()
@@ -174,12 +185,31 @@ impl Reader {
     }
 
     pub(super) fn canvas(&self, v: &Layout, w: &Window, cx: &Context<Self>) -> Div {
+        // Re-evaluate on layout changes too: scrolling can move text under a
+        // stationary pointer. On hover, redraw only when the cursor changes.
+        let cursor = self.paper_cursor(w.mouse_position());
+        #[cfg(feature = "ui-test")]
+        if std::env::var_os("LEXORA_TEST_CURSOR").is_some() {
+            let pos = w.mouse_position();
+            eprintln!(
+                "paper_cursor={cursor:?} at={:.0},{:.0} scroll_y={:.0}",
+                num(pos.x),
+                num(pos.y),
+                v.y
+            );
+        }
         let paper = div()
             .relative()
             .overflow_hidden()
             .w(p(v.width))
             .h_full()
             .bg(rgb(0xe2e9f0))
+            .cursor(cursor)
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if s.gesture.is_none() && s.paper_cursor(e.position) != cursor {
+                    cx.notify();
+                }
+            }))
             .children(v.visible().map(|i| self.page(v, i)))
             .children(self.scrollbar(v, ScrollTarget::Horizontal))
             .children(self.scrollbar(v, ScrollTarget::Vertical))

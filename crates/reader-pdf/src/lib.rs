@@ -49,6 +49,13 @@ fn config(spec: RenderSpec) -> PdfRenderConfig {
     // GPUI consumes BGRA directly. Disable the default R/B swap.
     PdfRenderConfig::new()
         .set_fixed_size(spec.w as i32, spec.h as i32)
+        // Keep the same high-quality rasterization mode at every zoom level.
+        // Some PDFs select a lower-quality screen mode unless print quality
+        // is requested explicitly.
+        .use_print_quality(true)
+        .set_text_smoothing(true)
+        .set_image_smoothing(true)
+        .set_path_smoothing(true)
         .rotate(
             match spec.rotation {
                 Rotation::R0 => PdfPageRenderRotation::None,
@@ -186,12 +193,13 @@ impl DocumentEngine for Engine<'_> {
                 && bgra.len() == bytes,
             "PDF 位图大小或行跨度异常"
         );
-        let has_text = spec.thumbnail || page.text().is_ok_and(|t| !t.is_empty());
-        Ok(PageBitmap {
-            spec,
-            bgra,
-            has_text,
-        })
+        let text = if spec.thumbnail {
+            Default::default()
+        } else {
+            // Text extraction failures must not hide an otherwise readable image.
+            selection::hit_map(&page, spec).unwrap_or_default()
+        };
+        Ok(PageBitmap { spec, bgra, text })
     }
 
     fn select(&self, request: SelectionRequest) -> Result<Selection> {
