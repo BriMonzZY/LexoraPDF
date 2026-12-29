@@ -1,7 +1,7 @@
 //! Local reading history. The SQLite connection stays on the storage thread.
 use anyhow::{Context, Result, ensure};
 use reader_app::history::{Command, Entry, HistoryStore, Recorded};
-use reader_app::settings::{Profile, StoredProfile};
+use reader_app::settings::{DEFAULT_PROMPT, Profile, StoredProfile};
 use reader_core::{ReadingProgress, Rotation, Zoom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
@@ -55,7 +55,7 @@ impl Store {
         // Serialize the version check with the migration on concurrent startup.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 3, "历史数据库版本过高");
+        ensure!(version <= 4, "历史数据库版本过高");
         if version == 0 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS recent_files (
@@ -92,6 +92,12 @@ impl Store {
                     credential_ref TEXT
                  ) STRICT;
                  PRAGMA user_version = 3;",
+            )?;
+        }
+        if version < 4 {
+            tx.execute_batch(
+                "ALTER TABLE profiles ADD COLUMN prompt TEXT;
+                 PRAGMA user_version = 4;",
             )?;
         }
         tx.commit()?;
@@ -142,18 +148,26 @@ impl Store {
 
 impl HistoryStore for Store {
     fn profile(&mut self) -> Result<Option<StoredProfile>> {
-        Ok(self.0.query_row(
-            "SELECT base_url, model, source, target, credential_ref FROM profiles WHERE profile_id = 1",
-            [], |r| Ok(StoredProfile {
-                profile: Profile {
-                    base_url: r.get(0)?,
-                    model: r.get(1)?,
-                    source: r.get(2)?,
-                    target: r.get(3)?,
+        Ok(self
+            .0
+            .query_row(
+                "SELECT base_url, model, source, target, credential_ref, COALESCE(prompt, ?1)
+             FROM profiles WHERE profile_id = 1",
+                [DEFAULT_PROMPT],
+                |r| {
+                    Ok(StoredProfile {
+                        profile: Profile {
+                            base_url: r.get(0)?,
+                            model: r.get(1)?,
+                            source: r.get(2)?,
+                            target: r.get(3)?,
+                            prompt: r.get(5)?,
+                        },
+                        credential: r.get(4)?,
+                    })
                 },
-                credential: r.get(4)?,
-            })
-        ).optional()?)
+            )
+            .optional()?)
     }
 
     fn replace_profile(&mut self, stored: &StoredProfile) -> Result<Option<String>> {
@@ -171,8 +185,16 @@ impl HistoryStore for Store {
         let p = &stored.profile;
         tx.execute(
             "INSERT OR REPLACE INTO profiles
-                (profile_id,base_url,model,source,target,credential_ref) VALUES(1,?1,?2,?3,?4,?5)",
-            params![p.base_url, p.model, p.source, p.target, stored.credential],
+                (profile_id,base_url,model,source,target,credential_ref,prompt)
+             VALUES(1,?1,?2,?3,?4,?5,?6)",
+            params![
+                p.base_url,
+                p.model,
+                p.source,
+                p.target,
+                stored.credential,
+                p.prompt
+            ],
         )?;
         tx.commit()?;
         Ok(old)
@@ -273,6 +295,33 @@ mod tests {
             zoom,
             rotations: [Rotation::R90, Rotation::R0, Rotation::R270, Rotation::R180].into(),
         }
+    }
+
+    #[test]
+    fn v3_upgrade_supplies_default_prompt_and_preserves_profile() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE profiles (
+                profile_id INTEGER PRIMARY KEY, base_url TEXT NOT NULL, model TEXT NOT NULL,
+                source TEXT NOT NULL, target TEXT NOT NULL, credential_ref TEXT
+             ) STRICT;
+             INSERT INTO profiles VALUES(1,'https://example.org/v1','custom','en','ja','opaque');
+             PRAGMA user_version = 3;",
+        )?;
+        let mut store = Store::init(db)?;
+        let mut stored = store.profile()?.unwrap();
+        assert_eq!(stored.profile.base_url, "https://example.org/v1");
+        assert_eq!(stored.profile.model, "custom");
+        assert_eq!(stored.profile.source, "en");
+        assert_eq!(stored.profile.target, "ja");
+        assert_eq!(stored.credential.as_deref(), Some("opaque"));
+        assert_eq!(stored.profile.prompt, DEFAULT_PROMPT);
+        stored.profile.prompt = "用{目标语言}翻译。\n保留编号和单位。".into();
+        store.replace_profile(&stored)?;
+        let saved = Store::init(store.0)?.profile()?.unwrap();
+        assert!(saved.profile == stored.profile);
+        assert_eq!(saved.credential, stored.credential);
+        Ok(())
     }
 
     #[test]

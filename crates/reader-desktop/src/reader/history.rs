@@ -257,7 +257,8 @@ impl Reader {
                 .child("确认清空")
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.update_history(HistoryCommand::ClearThrough(last_id), w, cx)
-                }));
+                }))
+                .test_support();
             return body
                 .items_center()
                 .justify_center()
@@ -329,7 +330,8 @@ impl Reader {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.history.confirming = true;
                             cx.notify();
-                        })),
+                        }))
+                        .test_support(),
                 )
             })
             .child(
@@ -343,19 +345,23 @@ impl Reader {
                     .child(icon("close", 17.))
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
             );
-        let footer = row()
-            .h(p(42.))
-            .px(p(21.))
-            .flex_shrink_0()
-            .bg(rgb(PAPER))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .text_size(p(12.))
-            .text_color(rgb(if h.error.is_some() { RED } else { MUTED }))
-            .child(
-                h.error
-                    .unwrap_or("相同内容的文件共享阅读进度。删除最后一条记录时会一并清除进度。"),
-            );
+        let error = h.error.map(|message| {
+            row()
+                .id("history-error")
+                .role(Role::Label)
+                .aria_label(message)
+                .aria_value(message)
+                .h(p(42.))
+                .px(p(21.))
+                .flex_shrink_0()
+                .bg(rgb(PAPER))
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .text_size(p(12.))
+                .text_color(rgb(RED))
+                .child(message)
+                .test_support()
+        });
         div()
             .absolute()
             .inset_0()
@@ -384,7 +390,7 @@ impl Reader {
                     .bg(rgb(0xffffff))
                     .child(title)
                     .child(self.history_content(cx))
-                    .child(footer),
+                    .children(error),
             )
     }
 }

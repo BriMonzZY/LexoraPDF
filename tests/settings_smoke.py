@@ -15,6 +15,7 @@ OPEN = "click id:translation-settings"
 SAVE = "click id:save-settings"
 TEST = "click id:test-connection"
 NOTICE = "find id:settings-notice"
+PROMPT = "find label:系统提示词"
 POPUP = "find id:translation-text"
 WAIT = "wait 450"
 
@@ -55,21 +56,28 @@ def check(profile, service):
     def stored():
         with closing(sqlite3.connect(database)) as db:
             return db.execute(
-                "SELECT base_url,model,source,target,credential_ref FROM profiles"
+                "SELECT base_url,model,source,target,credential_ref,prompt FROM profiles"
             ).fetchone()
 
     trace, found = scenario("settings-offline", [
         DRAW, "key ctrl-c", "click id:auto-translate", "wait 200",
-        "find id:api-key", "find id:remember-key", "screenshot target/settings.png",
-        TEST, NOTICE, "resize 650 430", "wait 250", "screenshot target/settings-narrow.png",
+        "find id:api-key", "find id:remember-key", NOTICE, "screenshot target/settings.png",
+        TEST, NOTICE, "resize 650 430", "wait 250", PROMPT, NOTICE,
+        "screenshot target/settings-narrow.png",
         "key escape", "wait 200", "find id:auto-translate", "key pagedown",
     ])
     assert not service.calls and not stored() and not directory.exists()
     assert "clipboard_chars=82" in trace and "current_page=2" in trace
     assert found[0][0]["role"] == "passwordinput" and found[0][0]["value"] is None
     assert found[1][0]["label"] == "记住密钥"
-    assert not found[1][0]["checked"] and "输入 API Key" in found[2][0]["label"]
-    assert not found[3][0]["checked"]
+    assert not found[1][0]["checked"] and not found[2]
+    assert "输入 API Key" in found[3][0]["label"]
+    editor = found[4][0]
+    assert editor["role"] == "multilinetextinput"
+    assert editor["bounds"]["y"] + editor["bounds"]["height"] <= found[5][0]["bounds"]["y"]
+    default = editor["value"]
+    assert "{源语言}" in default and "{目标语言}" in default
+    assert not found[6][0]["checked"]
 
     # A connection test works from the welcome page without a PDF.
     trace, found = scenario("settings-test", [
@@ -83,8 +91,8 @@ def check(profile, service):
     assert found[1][0]["value"] is None and "待保存" in found[2][0]["label"] and not found[3]
     assert len(service.calls) == 1 and assert_request(service.calls[0]) == "Hello, world!"
     prompt = service.calls[0][2]["messages"][0]["content"]
-    assert "英语" in prompt and "日语" in prompt
-    assert stored() == (service.base_url, MODEL, "en", "ja", None)
+    assert prompt == default.replace("{源语言}", "英语").replace("{目标语言}", "日语")
+    assert stored() == (service.base_url, MODEL, "en", "ja", None, default)
     assert not directory.exists()
 
     trace, found = scenario("settings-auth", [
@@ -109,24 +117,66 @@ def check(profile, service):
     sealed = directory / stored()[4]
     assert sealed.is_file() and TOKEN.encode() not in sealed.read_bytes()
 
+    # Test a draft, cancel it, then save the same edit and reselect the cached text.
+    custom = "从{源语言}翻译成{目标语言}。\n保留 SNN 和 FPGA，只输出译文。"
+    first, second = custom.splitlines()
+    edit = ["click label:系统提示词", "key ctrl-a", f"type {first}", "key enter", f"type {second}"]
+    trace, found = scenario("settings-prompt", [
+        "click id:auto-translate", DRAW, WAIT, POPUP, "find id:translation-popup",
+        OPEN, "click label:系统提示词", "key ctrl-a", "key backspace", TEST, NOTICE,
+        *edit, TEST, "wait 800", NOTICE, "click id:cancel-settings",
+        OPEN, PROMPT, *edit, SAVE, WAIT, DRAW, WAIT, POPUP,
+        "screenshot target/translation-prompt.png",
+    ])
+    text, popup = found[0][0], found[1][0]
+    # Only the header and padding separate the popup top from the translated text.
+    assert 45 < text["bounds"]["y"] - popup["bounds"]["y"] < 65
+    assert "提示词" in found[2][0]["label"]
+    assert_latency(found[3][0]["label"])
+    assert found[4][0]["value"] == default and stored()[5] == custom
+    assert "一个页面" in text["label"] == found[5][0]["label"]
+    assert len(service.calls) == 8 and trace.count("translation_request=") == 2
+    original, draft, saved = service.calls[-3:]
+    assert assert_request(original) == assert_request(saved)
+    assert assert_request(draft) == "Hello, world!"
+    rendered = custom.replace("{源语言}", "自动识别").replace("{目标语言}", "简体中文")
+    assert original[2]["messages"][0]["content"] != rendered
+    for call in (draft, saved):
+        assert call[2]["messages"][0]["content"] == rendered
+
+    _, found = scenario("settings-prompt-restart", [
+        OPEN, PROMPT, "click id:reset-prompt", PROMPT, NOTICE, SAVE, WAIT,
+    ], doc=None)
+    assert found[0][0]["value"] == custom and found[1][0]["value"] == default
+    assert not found[2]
+    assert stored()[5] == default and not sealed.exists()
+    sealed = directory / stored()[4]
+    assert sealed.is_file()
+
     trace, found = scenario("settings-resume", [
         "click id:auto-translate", DRAW, WAIT, POPUP,
         OPEN, "find id:key-status", "find id:remember-key",
+        "find id:api-key", "screenshot target/settings-saved.png",
         TEST, "wait 800", NOTICE, "screenshot target/settings-connected.png",
         *fill("base-url", service.base_url + "/other"), TEST, NOTICE,
-        "key escape", OPEN, "click id:forget-key", "click id:forget-key", WAIT,
+        "screenshot target/settings-changed-address.png",
+        "key escape", OPEN, "click id:forget-key", NOTICE, "click id:forget-key", WAIT,
         "find id:auto-translate", DRAW, "key ctrl-c", WAIT, POPUP,
+        OPEN, "find id:key-status", "screenshot target/settings-forgotten.png",
     ])
     assert "一个页面" in found[0][0]["label"] and found[1][0]["label"] == "已配置"
     assert found[2][0]["checked"] and found[2][0]["label"] == "记住密钥"
-    assert_latency(found[3][0]["label"])
-    assert "重新输入" in found[4][0]["label"]
-    assert not found[5][0]["checked"] and not found[6]
-    assert len(service.calls) == 7 and "clipboard_chars=82" in trace
+    assert found[3][0]["role"] == "passwordinput" and found[3][0]["value"] is None
+    assert_latency(found[4][0]["label"])
+    assert "重新输入" in found[5][0]["label"]
+    assert "确认删除" in found[6][0]["label"]
+    assert not found[7][0]["checked"] and not found[8]
+    assert found[9][0]["label"] == "未配置密钥"
+    assert len(service.calls) == 10 and "clipboard_chars=82" in trace
     assert_request(service.calls[-2])
     assert assert_request(service.calls[-1]) == "Hello, world!"
     assert stored()[4] is None and not sealed.exists() and not list(directory.iterdir())
-    print("PASS: offline, masking, test, profile, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
+    print("PASS: offline, masking, test, prompt edit/cancel/save/reset, popup, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
 
 
 if __name__ == "__main__":

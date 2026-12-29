@@ -382,6 +382,9 @@ mod tests {
         popup.dismiss();
         assert!(popup.begin(1, 2, input("A")).is_none());
         assert!(matches!(popup.state(), State::Ready(_)));
+        let mut edited = input("A");
+        Arc::make_mut(&mut edited.profile).prompt = "保留所有英文缩写。".into();
+        assert!(popup.begin(1, 2, edited).is_some());
         assert!(
             popup
                 .begin(

@@ -1,16 +1,31 @@
-<div align="center">
+<p align="center">
+  <img src="resources/LexoraPDF.svg" width="112" height="112" alt="LexoraPDF 标志" />
+</p>
 
-<img src="resources/LexoraPDF.svg" width="112" height="112" alt="LexoraPDF 标志">
+<h1 align="center">LexoraPDF</h1>
 
-# LexoraPDF 译页
+<p align="center"><strong>现代、轻量的 PDF 阅读器</strong></p>
 
-**现代、轻量的 PDF 阅读应用**
+LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 
-</div>
+<p align="center">
+  <a href="https://github.com/BriMonzZY/LexoraPDF/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/BriMonzZY/LexoraPDF?style=flat&amp;label=release&amp;color=blue" /></a>
+  <a href="./LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/license-MIT-green?style=flat" /></a>
+  <a href="https://github.com/BriMonzZY/LexoraPDF/releases"><img alt="累计下载量" src="https://img.shields.io/github/downloads/BriMonzZY/LexoraPDF/total?style=flat&amp;label=downloads&amp;color=orange" /></a>
+  <a href="#直接运行"><img alt="支持 Windows x64" src="https://img.shields.io/badge/desktop-Windows%20x64-blueviolet?style=flat" /></a>
+</p>
 
-LexoraPDF 是用 Rust 开发的 Windows 原生桌面应用，支持离线阅读、阅读进度记忆、全文搜索、页面旋转、历史记录、PDF 书签导航、连续滚动、缩放和文字选择。第三阶段已接入兼容 OpenAI Chat Completions 的 AI 划词翻译。**离线阅读无需 API Key**，翻译默认关闭，原 PDF 始终只读。
+<p align="center">
+  <a href="https://github.com/BriMonzZY/LexoraPDF/releases/latest">下载 LexoraPDF</a> ·
+  <a href="#直接运行">使用指南</a> ·
+  <a href="#配置和试用划词翻译">划词翻译</a> ·
+  <a href="#编译和打包">编译和打包</a> ·
+  <a href="./ARCHITECTURE.md">架构设计</a>
+</p>
 
-![展开三级书签并点击双栏阅读，正文跳到第二页](docs/phase1/bookmark-jump.png)
+<p align="center">
+  <a href="docs/phase1/bookmark-jump.png"><img src="docs/phase1/bookmark-jump.png" width="1200" alt="LexoraPDF 阅读界面，左侧展开三级书签，右侧显示第二页的双栏正文" /></a>
+</p>
 
 ## 直接运行
 
@@ -28,8 +43,9 @@ LexoraPDF 是用 Rust 开发的 Windows 原生桌面应用，支持离线阅读�
 | 旋转页面 | 点击工具栏的旋转箭头，或按 Ctrl + R 顺时针旋转当前页 90°，Ctrl + Shift + R 逆时针旋转 90°。按住 Shift 点击箭头，可对全部页面做同方向旋转。 |
 | 搜索文字 | 点击“搜索”或按 Ctrl + F，输入文字后自动搜索。点击 Aa 切换大小写匹配。按 Enter 或 F3 跳到下一处，按 Shift + Enter 或 Shift + F3 回到上一处。Esc 关闭搜索。 |
 | 选择文字 | 左键正向或反向拖动，可跨行和跨页。双击可选英文单词或单个汉字。按 Ctrl + C 复制选区原文。 |
-| 翻译设置 | 点击工具栏的齿轮或按 Ctrl + 逗号，填写服务地址、模型和 API Key，选择语言，测试连接或保存设置。 |
+| 翻译设置 | 点击工具栏的齿轮或按 Ctrl + 逗号，填写服务地址、模型和 API Key，选择语言，编辑系统提示词，测试连接或保存设置。 |
 | 划词翻译 | 开启顶栏“划词翻译”后，拖选或双击文字，松开左键即自动显示译文。在浮窗中点“复制译文”复制结果。按 Esc 关闭浮窗，再按一次清除选区。 |
+| 调整译文浮窗 | 按住顶部标题栏拖动浮窗，拖动边缘或角落调整大小。双击边缘或角落可恢复自动位置和大小。下次划词时重新适配。 |
 | 切换目录 | 点击工具栏“目录”显示或隐藏侧栏。在侧栏顶部切换“缩略图”和“目录树”。两个列表都支持滚轮、拖动滑块和点击轨道，滚动列表时正文保持原位。 |
 | 浏览书签 | 点击箭头展开或折叠分支，点击标题或页码跳到对应页或页内位置。没有跳转目标的分组可以点击标题展开。切换视图会保留展开状态和各自的滚动位置。 |
 
@@ -38,16 +54,20 @@ LexoraPDF 是用 Rust 开发的 Windows 原生桌面应用，支持离线阅读�
 ### 配置和试用划词翻译
 
 1. 打开“翻译设置”。默认填入 [DeepSeek](https://api-docs.deepseek.com/zh-cn/) 的 `https://api.deepseek.com` 和 `deepseek-flash`。也可改用其他兼容服务，地址需使用 HTTPS，并保留服务商要求的路径，例如 `https://api.openai.com/v1`。程序会补齐 `/chat/completions`。
-2. 输入自己的 API Key。源语言默认自动识别，目标语言默认简体中文。可选简体中文、繁体中文、英语、日语或韩语。“测试连接”仅发送固定短句，可能产生费用。成功后显示从发起请求到收到完整模型回复的延迟（毫秒）。测试后输入框会清空，直接点击“保存”即可使用本次输入的密钥。
-3. 打开随包的 `example.pdf`，在顶栏开启“划词翻译”。从第一页的 “A page” 拖选到第二行末尾的 “land.”，松开鼠标即可查看中文译文。要翻译第二页的中文，可将目标语言改为英语。
+2. 输入自己的 API Key。源语言默认自动识别，目标语言默认简体中文。可选简体中文、繁体中文、英语、日语或韩语。测试后或重新打开已配置的设置页时，密钥框显示固定数量的圆点。直接保存会沿用密钥，输入新密钥再保存即可替换。
+3. 可在“系统提示词”中编辑翻译要求，例如增加“保留 SNN 和 FPGA 等缩写”。发送时，`{源语言}` 和 `{目标语言}` 会替换成所选语言，省略的语言会自动补在末尾。点击“恢复默认”可还原提示词。提示词随配置以明文保存在本机，请勿在其中填写密钥。
+4. 点击“测试连接”会将当前提示词和固定短句 `Hello, world!` 发给模型，可能产生费用。成功后显示收到完整回复的延迟（毫秒）。点击“保存”应用设置，“取消”放弃本次编辑。
+5. 打开随包的 `example.pdf`，在顶栏开启“划词翻译”。从第一页的 “A page” 拖选到第二行末尾的 “land.”，松开鼠标即可查看中文译文。浮窗只显示译文，原文在 PDF 中保持高亮。要翻译第二页的中文，可将目标语言改为英语。
 
 **开启后，新选中的文字会发送给所配置的服务商，可能消耗 API 额度。** 开关跨文档沿用，每次启动时关闭。阅读敏感文档前请核对开关。普通复制、仅浏览文档和缓存命中不会请求模型。已发出的请求即使关闭浮窗也可能计费。服务出错时可继续阅读和复制原文，也可在浮窗中修改设置或手动重试。
 
 API Key 默认只在当前进程中保留。勾选“记住密钥”并保存后，Windows DPAPI 按当前用户加密密钥，密文保存至 `%LOCALAPPDATA%\LexoraPDF\credentials`。同一服务可留空沿用密钥，换地址需要重新输入。点击“删除密钥”并确认会清除当前配置的密钥并关闭划词翻译。清空阅读历史会保留翻译设置。
 
-浮窗随选区移动，选区离开视口后暂时隐藏。成功的小段译文仅缓存在当前文档的内存中，切换或关闭文档、保存设置时清空。详见 [第三阶段验证记录](docs/phase3.md)。
+浮窗按译文长度自动展开。拖动标题栏可将译文移到原文旁边，滚动页面时浮窗仍跟随选区。选区离开视口后，浮窗暂时隐藏。只有译文超出阅读区或手动缩小后放不下时，才需要在浮窗内滚动。移动或调整大小不会重新请求翻译。“复制译文”始终复制全文。
 
-![翻译设置窗口，填入服务地址和模型，默认不记住密钥](docs/phase3/settings.png)
+成功的小段译文仅缓存在当前文档的内存中，切换或关闭文档、保存设置时清空。详见 [第三阶段验证记录](docs/phase3.md)。
+
+![翻译设置窗口，可在语言选项下编辑系统提示词](docs/phase3/settings.png)
 
 ### 旋转与搜索
 
@@ -65,7 +85,7 @@ API Key 默认只在当前进程中保留。勾选“记住密钥”并保存后
 
 成功打开的 PDF 按最近打开顺序排列。重复打开同一路径会将其移到首位，位于不同文件夹的同名文件分别列出。若文件已移动或无法访问，阅读器会保留当前文档并提示重新选择文件。历史记录中的失效条目仍可删除。
 
-数据库位于 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹、阅读进度以及翻译服务地址、模型、语言和可选凭据引用。密码、API Key、PDF 正文、选区、译文和搜索词不会写入数据库。首次创建数据库时，LexoraPDF 会自动导入旧版的历史和已有进度。旧数据库保留原样，之后的修改和清空操作只影响新库。
+数据库位于 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹、阅读进度以及翻译服务地址、模型、语言、系统提示词和可选凭据引用。密码、API Key、PDF 正文、选区、译文和搜索词不会写入数据库。首次创建数据库时，LexoraPDF 会自动导入旧版的历史和已有进度。旧数据库保留原样，之后的修改和清空操作只影响新库。
 
 删除同一内容的最后一条历史记录时会一并清除进度。清空历史记录会清除全部进度。若希望从头阅读，可以按 Home 回到首页。
 

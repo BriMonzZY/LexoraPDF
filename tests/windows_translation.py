@@ -40,6 +40,10 @@ def labels(hwnd):
             $toggle = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
             $toggle.Current.ToggleState.ToString()
         }
+        if ($node.Current.Name -eq '记住密钥') {
+            $remember = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            'remember-key ' + $remember.Current.ToggleState.ToString()
+        }
         if ($node.Current.Name -eq '保存并开启') {
             $rect = $node.Current.BoundingRectangle
             'save-center ' + [int]($rect.X + $rect.Width / 2) + ' ' + [int]($rect.Y + $rect.Height / 2)
@@ -106,7 +110,7 @@ def check(profile, live):
             if "masked-password" in dialog:
                 break
             time.sleep(0.3)
-        for expected in ("翻译设置", "记住密钥", "保存并开启", "https://api.deepseek.com",
+        for expected in ("翻译设置", "记住密钥", "系统提示词", "恢复默认提示词", "保存并开启", "https://api.deepseek.com",
                          "deepseek-flash", "masked-password", "未配置密钥"):
             assert expected in dialog, (expected, ascii(dialog))
 
@@ -129,7 +133,7 @@ def check(profile, live):
             win32gui.PostMessage(hwnd, c.WM_CHAR, ord(ch), 1)
         time.sleep(0.3)
         status = labels(hwnd)
-        assert key not in status and "已输入" in status and "仅在本次运行" in status
+        assert key not in status and "已输入" in status and "remember-key Off" in status
         # Follow the actual button bounds even if the settings dialog changes height.
         center = next(line for line in status.splitlines() if line.startswith("save-center "))
         x, y = win32gui.ScreenToClient(hwnd, tuple(map(int, center.split()[1:])))

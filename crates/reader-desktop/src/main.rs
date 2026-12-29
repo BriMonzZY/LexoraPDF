@@ -21,6 +21,7 @@ assets::icon_assets!(
         RotateCcw,
         CaseSensitive,
         Languages,
+        ResizeCorner,
         Settings
     ]
 );

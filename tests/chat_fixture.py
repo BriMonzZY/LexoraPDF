@@ -93,7 +93,7 @@ class Chat(BaseHTTPRequestHandler):
             return
         if self.server.delay:
             time.sleep(1.8 if self.server.slow_first and len(self.server.calls) == 1 else 0.2)
-        output = "\n".join(
+        output = self.server.reply or "\n".join(
             LINES.get(line.strip(), "测试段落") for line in text.splitlines() if line.strip()
         )
         self.respond(200, {
@@ -115,11 +115,12 @@ class Chat(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def local_chat(*, slow_first=False, delay=True):
+def local_chat(*, slow_first=False, delay=True, reply=None):
     with tempfile.TemporaryDirectory() as temp:
         tls, root = certificates(Path(temp))
         with ThreadingHTTPServer(("127.0.0.1", 0), Chat) as server:
             server.calls = []
+            server.reply = reply
             server.delay = delay
             server.slow_first = slow_first
             server.socket = tls.wrap_socket(server.socket, server_side=True)

@@ -571,6 +571,7 @@ impl Render for Reader {
                     .when(self.history.visible, |d| d.child(self.history_panel(cx))),
             )
             .child(self.status(wide))
-            .children(self.settings_panel(num(w.viewport_size().height) < 600., cx))
+            .children(self.popup_drag_layer(cx))
+            .children(self.settings_panel(num(w.viewport_size().height), cx))
     }
 }

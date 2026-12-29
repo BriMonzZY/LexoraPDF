@@ -4,6 +4,7 @@ mod controls;
 mod directory;
 mod find;
 mod history;
+mod popup;
 mod progress;
 mod settings;
 mod translation;
@@ -85,6 +86,7 @@ enum Gesture {
     Selecting { anchor: Hit, origin: Point<Pixels> },
     Pan(Point<Pixels>),
     Bar { target: ScrollTarget, offset: f64 },
+    DragTranslation(popup::Drag),
 }
 
 pub struct Reader {
@@ -121,6 +123,7 @@ pub struct Reader {
     auto_translate: bool,
     translate_when_ready: bool,
     translation: SelectionTranslation,
+    popup_placement: popup::Placement,
     translation_copied: bool,
     #[cfg(feature = "ui-test")]
     selection_started: Instant,
@@ -235,6 +238,7 @@ impl Reader {
             auto_translate: false,
             translate_when_ready: false,
             translation: SelectionTranslation::default(),
+            popup_placement: popup::Placement::default(),
             translation_copied: false,
             #[cfg(feature = "ui-test")]
             selection_started: Instant::now(),

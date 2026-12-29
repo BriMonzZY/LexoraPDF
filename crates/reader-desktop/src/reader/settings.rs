@@ -1,9 +1,23 @@
 use super::*;
-use gpui_kit::component::{Disableable, checkbox::Checkbox, scroll::ScrollableElement};
-use reader_app::settings::{LANGUAGES, Preferences, Profile, Settings};
+use gpui_kit::component::{
+    Disableable,
+    checkbox::Checkbox,
+    input::{Textarea, TextareaState},
+    scroll::ScrollableElement,
+};
+use reader_app::settings::{DEFAULT_PROMPT, LANGUAGES, Preferences, Profile, Settings};
 
 const RED: u32 = 0xb4353d;
 const GREEN: u32 = 0x007858;
+
+fn key_placeholder(draft: &Settings, address: &str) -> &'static str {
+    if draft.ready() && draft.profile().same_service(address) {
+        // A fixed placeholder keeps both the key and its length out of the input.
+        "••••••••••••"
+    } else {
+        "输入服务商提供的 API Key"
+    }
+}
 
 pub(super) struct Panel {
     store: Preferences,
@@ -20,6 +34,7 @@ struct Form {
     key: Entity<InputState>,
     source: String,
     target: String,
+    prompt: Entity<TextareaState>,
     remember: bool,
     activate: bool,
     draft: Settings,
@@ -74,9 +89,18 @@ impl Form {
         self.saving || self.test.is_some()
     }
 
-    fn clear_key(&self, w: &mut Window, cx: &mut Context<Reader>) {
-        // set_value also clears the input's undo history.
-        self.key.update(cx, |field, cx| field.set_value("", w, cx));
+    fn edited(&mut self) {
+        self.confirming = false;
+        self.notice = None;
+    }
+
+    fn reset_key_field(&self, w: &mut Window, cx: &mut Context<Reader>) {
+        let placeholder = key_placeholder(&self.draft, &self.address.read(cx).value());
+        self.key.update(cx, |field, cx| {
+            // set_value also clears the input's undo history.
+            field.set_value("", w, cx);
+            field.set_placeholder(placeholder, w, cx);
+        });
     }
 
     fn candidate(&self, cx: &App) -> Result<Settings, &'static str> {
@@ -86,6 +110,7 @@ impl Form {
                 model: self.model.read(cx).value().to_string(),
                 source: self.source.clone(),
                 target: self.target.clone(),
+                prompt: self.prompt.read(cx).value().to_string(),
             },
             self.key.read(cx).value().to_string(),
             self.remember,
@@ -117,12 +142,23 @@ impl Reader {
         let key = cx.new(|cx| {
             InputState::new(w, cx)
                 .masked(true)
-                .placeholder(if draft.ready() {
-                    "留空沿用当前密钥，输入新值可替换"
-                } else {
-                    "输入服务商提供的 API Key"
-                })
+                .placeholder(key_placeholder(&draft, &p.base_url))
         });
+        let prompt = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .default_value(p.prompt.clone())
+                .placeholder("输入翻译指令，或点击「恢复默认」")
+        });
+        cx.subscribe(&prompt, |s, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(form) = &mut s.settings.form
+                && !form.busy()
+            {
+                form.edited();
+                cx.notify();
+            }
+        })
+        .detach();
         for field in [&address, &model, &key] {
             cx.subscribe_in(field, w, |s, input, event: &InputEvent, w, cx| {
                 let Some(form) = &mut s.settings.form else {
@@ -132,11 +168,13 @@ impl Reader {
                     return;
                 }
                 if matches!(event, InputEvent::Change) {
-                    form.confirming = false;
-                    form.notice = None;
-                    if input == &form.address && !form.key.read(cx).value().is_empty() {
-                        form.clear_key(w, cx);
-                        form.notice = Some(("服务地址已更改，请重新输入 API Key。".into(), RED));
+                    form.edited();
+                    if input == &form.address {
+                        if !form.key.read(cx).value().is_empty() {
+                            form.notice =
+                                Some(("服务地址已更改，请重新输入 API Key。".into(), RED));
+                        }
+                        form.reset_key_field(w, cx);
                     }
                     cx.notify();
                 }
@@ -161,6 +199,7 @@ impl Reader {
             key,
             source: p.source.clone(),
             target: p.target.clone(),
+            prompt,
             remember: draft.remembered(),
             activate,
             draft,
@@ -178,7 +217,7 @@ impl Reader {
             if form.saving {
                 return;
             }
-            form.clear_key(w, cx);
+            form.reset_key_field(w, cx);
         }
         self.settings.form = None;
         w.focus(&self.focus, cx);
@@ -216,13 +255,10 @@ impl Reader {
         };
         if !form.key.read(cx).value().is_empty() {
             form.new_key = true;
-            form.key.update(cx, |field, cx| {
-                field.set_placeholder("已临时保留，留空沿用或输入新密钥", w, cx)
-            });
         }
-        form.clear_key(w, cx);
         form.confirming = false;
         form.draft = next.clone();
+        form.reset_key_field(w, cx);
         if op == Operation::Test {
             let reply = self.commands.translate.test(&next);
             form.notice = Some(("正在测试连接…".into(), BLUE));
@@ -285,7 +321,7 @@ impl Reader {
         .detach();
     }
 
-    fn language_row(&self, source: bool, f: &Form, cx: &Context<Self>) -> Div {
+    fn language_row(&self, source: bool, f: &Form, small: bool, cx: &Context<Self>) -> Div {
         let selected = if source { &f.source } else { &f.target };
         let mut choices = row().gap(p(4.));
         for &(id, name) in LANGUAGES {
@@ -298,7 +334,7 @@ impl Reader {
                 .role(Role::Button)
                 .aria_label(name)
                 .justify_center()
-                .h(p(30.))
+                .h(p(if small { 24. } else { 30. }))
                 .px(p(10.))
                 .rounded(p(6.))
                 .text_size(p(13.))
@@ -321,8 +357,7 @@ impl Reader {
                                 } else {
                                     f.target = id.into();
                                 }
-                                f.notice = None;
-                                f.confirming = false;
+                                f.edited();
                                 cx.notify();
                             }
                         }))
@@ -333,8 +368,56 @@ impl Reader {
         line(if source { "源语言" } else { "目标语言" }, choices)
     }
 
-    pub(super) fn settings_panel(&self, compact: bool, cx: &Context<Self>) -> Option<Div> {
+    fn prompt_editor(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
+        let reset = row()
+            .id("reset-prompt")
+            .role(Role::Button)
+            .aria_label("恢复默认提示词")
+            .h(p(24.))
+            .px(p(6.))
+            .rounded(p(5.))
+            .text_color(rgb(BLUE))
+            .text_size(p(13.))
+            .child("恢复默认")
+            .when(f.busy(), |d| d.opacity(0.5))
+            .when(!f.busy(), |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xe8f3ff)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if let Some(form) = &s.settings.form {
+                            form.prompt.update(cx, |field, cx| {
+                                field.replace_all(DEFAULT_PROMPT, w, cx);
+                                field.focus(w, cx);
+                            });
+                        }
+                    }))
+            })
+            .test_support();
+        column()
+            .flex_shrink_0()
+            .gap(p(4.))
+            .child(
+                row()
+                    .text_color(rgb(MUTED))
+                    .justify_between()
+                    .child("系统提示词")
+                    .child(reset),
+            )
+            .child(
+                Textarea::new(&f.prompt)
+                    .accessibility_id("system-prompt")
+                    .aria_label("系统提示词")
+                    .disabled(f.busy())
+                    .w_full()
+                    .when(small, |field| field.small())
+                    .h(p(if small { 66. } else { 112. })),
+            )
+    }
+
+    pub(super) fn settings_panel(&self, height: f64, cx: &Context<Self>) -> Option<Div> {
         let f = self.settings.form.as_ref()?;
+        let compact = height < 680.;
+        let small = height < 530.;
         let action = |id: &'static str, label: &'static str, op: Operation| {
             let enabled = !f.busy() || (op == Operation::Cancel && !f.saving);
             row()
@@ -391,7 +474,7 @@ impl Reader {
             .flex_shrink_0()
             .px(p(24.))
             .gap(p(10.))
-            .h(p(if compact { 42. } else { 60. }))
+            .h(p(if compact { 40. } else { 60. }))
             .border_b_1()
             .border_color(rgb(LINE))
             .child(icon("languages", 21.).text_color(rgb(BLUE)))
@@ -400,13 +483,6 @@ impl Reader {
                     .text_size(p(18.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("翻译设置"),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_size(p(12.))
-                    .child("OpenAI 兼容 · Chat Completions"),
             );
         let input = |id: &'static str, label: &'static str, field: &Entity<InputState>| {
             line(
@@ -415,6 +491,7 @@ impl Reader {
                     Input::new(field)
                         .id(id)
                         .aria_label(label)
+                        .when(small, |field| field.small())
                         .disabled(f.busy())
                         .w_full(),
                 ),
@@ -423,8 +500,8 @@ impl Reader {
         let body = column()
             .flex_shrink_0()
             .px(p(24.))
-            .py(p(if compact { 7. } else { 20. }))
-            .gap(p(if compact { 5. } else { 13. }))
+            .py(p(if compact { 5. } else { 20. }))
+            .gap(p(if compact { 4. } else { 13. }))
             .child(input("base-url", "服务地址", &f.address))
             .child(input("model", "模型名称", &f.model))
             .child(input("api-key", "API Key", &f.key))
@@ -442,8 +519,7 @@ impl Reader {
                             .on_change(cx.listener(|s, checked, _, cx| {
                                 if let Some(f) = &mut s.settings.form {
                                     f.remember = *checked;
-                                    f.confirming = false;
-                                    f.notice = None;
+                                    f.edited();
                                     cx.notify();
                                 }
                             })),
@@ -478,17 +554,20 @@ impl Reader {
             .when(!compact, |d| {
                 d.child(div().my(p(3.)).h(p(1.)).bg(rgb(LINE)))
             })
-            .child(self.language_row(true, f, cx))
-            .child(self.language_row(false, f, cx));
-        let (notice, color) = f.notice.clone().unwrap_or_else(|| {
-            (
-                if f.remember {
-                    "密钥将由当前 Windows 用户加密保存。".into()
-                } else {
-                    "密钥仅在本次运行中有效。".into()
-                },
-                MUTED,
-            )
+            .child(self.language_row(true, f, small, cx))
+            .child(self.language_row(false, f, small, cx))
+            .child(self.prompt_editor(f, small, cx));
+        let notice = f.notice.clone().map(|(message, color)| {
+            div()
+                .id("settings-notice")
+                .role(Role::Label)
+                .aria_label(message.clone())
+                .aria_value(message.clone())
+                .text_size(p(13.))
+                .line_height(p(18.))
+                .text_color(rgb(color))
+                .child(message)
+                .test_support()
         });
         let footer = row()
             .px(p(24.))
@@ -499,7 +578,7 @@ impl Reader {
             .flex_shrink_0()
             .bg(rgb(PAPER))
             .child(action("test-connection", "测试连接", Operation::Test))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().children(notice))
             .child(action("cancel-settings", "取消", Operation::Cancel))
             .child(action(
                 "save-settings",
@@ -515,7 +594,8 @@ impl Reader {
                 .absolute()
                 .inset_0()
                 .top(p(34.))
-                .p(p(12.))
+                .px(p(12.))
+                .py(p(if compact { 5. } else { 12. }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -535,20 +615,6 @@ impl Reader {
                         .bg(rgb(0xffffff))
                         .child(header)
                         .child(div().min_h_0().child(body).overflow_y_scrollbar())
-                        .child(
-                            div()
-                                .id("settings-notice")
-                                .role(Role::Label)
-                                .aria_label(notice.clone())
-                                .aria_value(notice.clone())
-                                .flex_shrink_0()
-                                .text_size(p(13.))
-                                .text_color(rgb(color))
-                                .px(p(24.))
-                                .pb(p(if compact { 4. } else { 13. }))
-                                .child(notice)
-                                .test_support(),
-                        )
                         .child(footer)
                         .test_support(),
                 ),

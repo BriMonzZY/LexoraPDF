@@ -145,9 +145,9 @@ def smoke():
 def translation():
     from chat_fixture import MODEL, TOKEN, assert_request, local_chat
 
-    def scenario(name, doc, commands, **options):
+    def scenario(name, doc, commands, *, slow_first=False, reply=None, **options):
         before = doc.read_bytes(), doc.stat().st_mtime_ns
-        with local_chat(slow_first=options.pop("slow_first", False)) as server:
+        with local_chat(slow_first=slow_first, reply=reply) as server:
             trace = run(
                 name, doc,
                 [
@@ -373,12 +373,120 @@ def translation():
         "另起一段。",
     ], found
     assert found[1][0]["bounds"] == found[3][0]["bounds"], found
-    assert found[2][0]["bounds"]["y"] > found[4][0]["bounds"]["y"], found
+    assert found[2][0]["bounds"] == found[4][0]["bounds"], found
+    assert found[1][0]["bounds"]["height"] >= 6 * 24 + 64
     assert found[5][0]["label"] == "仅限右栏。\n本栏有独立的阅读顺序。", found
     r = found[6][0]["bounds"]
     assert r["x"] >= 170 and r["x"] + r["width"] <= 638
     assert r["y"] >= 84 and r["y"] + r["height"] <= 401
     assert not found[7]
+
+    def bottom(rect):
+        return rect["y"] + rect["height"]
+
+    inspect = ["find id:translation-popup", "find id:translation-text"]
+    popup = "find id:translation-popup"
+    trace, found = scenario(
+        "translation-move",
+        BOOKMARKS,
+        [
+            "click id:auto-translate", "drag 310 371 to 700 403", "wait 550",
+            popup, "find id:translation-title",
+            "drag id:translation-title to 805 356 duration=300", popup,
+            "move 350 530", "wait 200", popup,
+            "screenshot target/translation-move.png",
+            "click id:copy-translation", "find id:copy-translation", popup,
+            "drag id:resize-bottom-right to 1090 511 duration=240", popup,
+            "drag id:translation-title to 50 45 duration=250", popup,
+            "click id:resize-bottom-right count=2", "wait 150", popup,
+            "drag id:translation-title to 540 240 duration=200", popup,
+            "click id:dismiss-translation", popup, "key ctrl-c",
+            "drag 310 371 to 700 403", "wait 250", popup,
+        ],
+    )
+    assert found[4][0]["label"] == "已复制" and not found[10]
+    (
+        auto, title, moved, released, _, copied, resized, corner, reset, above, _, reopened,
+    ) = [m[0]["bounds"] if m else None for m in found]
+    assert abs(moved["x"] - auto["x"] - (805 - title["x"] - title["width"] / 2)) < 1
+    assert abs(moved["y"] - auto["y"] - (356 - title["y"] - title["height"] / 2)) < 1
+    assert moved == released == copied and auto == reset == reopened
+    assert moved["x"] > 670 and bottom(above) < 355
+    assert resized["width"] > moved["width"] and resized["height"] > moved["height"]
+    assert abs(corner["x"] - 184) < 2 and abs(corner["y"] - 98) < 2
+    for axis in ("width", "height"):
+        assert abs(moved[axis] - auto[axis]) < 1 and abs(corner[axis] - resized[axis]) < 1
+    assert trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["32", "82"]
+
+    trace, found = scenario(
+        "translation-resize",
+        FIXTURE.with_name("columns.pdf"),
+        [
+            "click id:auto-translate",
+            "drag 352 331 to 883 415", "wait 550", *inspect,
+            "drag id:resize-bottom-right to 1095 576 duration=300", *inspect,
+            "scroll 820 543 0 -200", "wait 300", *inspect,
+            "click id:resize-bottom-right count=2", "wait 200", *inspect,
+            "drag id:resize-top-left to 590 370 duration=240",
+            "find id:translation-popup",
+            "drag id:resize-right to 1088 519 duration=200",
+            "find id:translation-popup",
+            "key escape", "key escape",
+            "drag 352 331 to 883 415", "wait 250", *inspect,
+        ],
+    )
+    (
+        auto, full, shrunk, clipped, fixed, scrolled, restored, reset_text,
+        expanded, wider, reselected, new_text,
+    ) = [m[0]["bounds"] for m in found]
+    assert shrunk["width"] > auto["width"] and shrunk["height"] < auto["height"]
+    assert bottom(clipped) > bottom(shrunk) and shrunk == fixed
+    assert scrolled["y"] < clipped["y"] and bottom(scrolled) <= bottom(fixed) - 9
+    assert auto == restored == reselected and full == reset_text == new_text
+    assert expanded["x"] < auto["x"] and expanded["y"] < auto["y"]
+    assert abs(bottom(expanded) - bottom(auto)) < 1
+    assert abs(expanded["x"] + expanded["width"] - auto["x"] - auto["width"]) < 1
+    assert wider["width"] > expanded["width"] and wider["height"] == expanded["height"]
+    assert trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
+
+    paragraph = (
+        "一个页面由许多细小的设计决定构成。读者在屏幕上阅读长文时，每读完一行，"
+        "视线都需要回到下一行的开头。行长、字距和段落之间的留白会影响这个过程。"
+        "如果一行容纳的文字过多，读者换行时就容易跳过一行，或是回到刚刚读过的地方。"
+        "如果一行过短，频繁的换行又会打断句子原本的节奏。\n"
+        "每行文字都为视线提供了落点。比较两种排版时，可以先把同一篇文章放在不同宽度的页面上，"
+        "保持字体和字号一致，再观察标题、正文与插图之间的关系。缩小窗口后，文字应随可用宽度重新排列，"
+        "同时保留原来的段落结构，让读者能从上一段的末尾顺利过渡到下一段的开头。\n"
+        "最后，回到实际阅读距离，连续读完几段文字，检查每一行的开头和末尾是否都能看清。"
+    )
+    trace, found = scenario(
+        "translation-paragraph",
+        BOOKMARKS,
+        [
+            "click id:auto-translate", "drag 310 371 to 700 403", "wait 550", *inspect,
+            "screenshot target/translation-paragraph.png",
+            "scroll 700 568 0 -280", "wait 250", *inspect,
+            "resize 650 430", "wait 250", "key ctrl-2", "key home", "wait 350", *inspect,
+            "scroll 455 310 0 -2200", "wait 300", *inspect,
+            "resize 1140 800", "wait 250", "key ctrl-0", "key home", "wait 350", *inspect,
+            "click id:copy-translation",
+        ],
+        reply=paragraph,
+    )
+    assert all(m[0]["label"] == paragraph for m in found[1::2])
+    wide, body, still, unchanged, small, wrapped, fixed, end, large, start = [
+        m[0]["bounds"] for m in found
+    ]
+    assert wide["width"] > 366 and body["height"] > 5 * 24
+    assert wide["y"] >= 415 or bottom(wide) <= 355  # Keep the two selected lines in view.
+    assert body["y"] > wide["y"] + 50 and bottom(body) <= bottom(wide) - 9
+    assert wide == still == large and body == unchanged == start
+    assert small == fixed and small["x"] >= 170 and small["x"] + small["width"] <= 638
+    assert small["y"] >= 84 and bottom(small) <= 401
+    assert wrapped["height"] > body["height"] and bottom(wrapped) > bottom(small)
+    assert end["y"] < wrapped["y"] and bottom(end) <= bottom(small) - 9
+    assert trace.count("translation_request=") == 1 and f"clipboard_chars={len(paragraph)}" in trace
 
     trace, found = scenario(
         "translation-pages",
@@ -633,7 +741,7 @@ def history():
                 "click 889 336",
                 "wait 300",
                 "screenshot target/history-one-removed.png",
-                "click 828 208",
+                "click id:clear-history",
                 "wait 200",
                 "screenshot target/history-confirm.png",
                 "key escape",
@@ -656,9 +764,9 @@ def history():
             [
                 "key ctrl-h",
                 "wait 300",
-                "click 828 208",
+                "click id:clear-history",
                 "wait 200",
-                "click 620 477",
+                "click id:confirm-clear",
                 "wait 300",
                 "screenshot target/history-empty.png",
             ],
@@ -682,8 +790,12 @@ def history():
                 "wait 250",
                 "scroll 455 365 0 -3000",
                 "wait 300",
-                "click 335 602",
+                "find id:history-error",
+                "click 335 644",
                 "wait 250",
+                "find id:history-error",
+                "scroll 455 365 0 -3000",
+                "wait 200",
                 "screenshot target/history-missing.png",
                 "click 889 602",
                 "wait 250",
@@ -693,6 +805,9 @@ def history():
             ],
         )
         assert "current_page=2" in trace
+        replies = (TARGET / "history-scroll.jsonl").read_text(encoding="utf8")
+        idle, missing = [r["elements"] for r in map(json.loads, replies.splitlines()) if "elements" in r]
+        assert not idle and "找不到文件" in missing[0]["label"]
         assert records() == [FIXTURE, *reversed(moved[1:])]
         for path, before in originals.items():
             assert (path.read_bytes(), path.stat().st_mtime_ns) == before

@@ -1,7 +1,18 @@
 use crate::{Layout, Rect};
 use reader_core::{Highlight, Selection};
 
+const PAD: f64 = 14.; // Leave the document scrollbars usable.
+
 impl Layout {
+    pub fn overlay_bounds(&self) -> Rect {
+        Rect {
+            x: PAD,
+            y: PAD,
+            w: (self.width - PAD * 2.).max(0.),
+            h: (self.height - PAD * 2.).max(0.),
+        }
+    }
+
     /// Choose the visible line nearest the moving end. Reproject on every
     /// frame, using the same page fractions and rotation as the highlights.
     pub fn selection_overlay(
@@ -10,10 +21,10 @@ impl Layout {
         width: f64,
         height: f64,
     ) -> Option<Rect> {
-        const PAD: f64 = 14.; // leave the scrollbars usable
         const GAP: f64 = 9.;
-        let w = width.min(self.width - PAD * 2.);
-        let h = height.min(self.height - PAD * 2.);
+        let bounds = self.overlay_bounds();
+        let w = width.min(bounds.w);
+        let h = height.min(bounds.h);
         if w <= 0. || h <= 0. {
             return None;
         }

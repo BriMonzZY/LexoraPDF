@@ -374,6 +374,9 @@ impl Reader {
                     }
                 }
             }
+            Some(Gesture::DragTranslation(drag)) => {
+                drag.update(point, v, &self.selection, &mut self.popup_placement);
+            }
             None => {}
         }
     }
