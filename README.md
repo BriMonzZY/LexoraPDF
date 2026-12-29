@@ -2,7 +2,7 @@
 
 <img src="resources/LexoraPDF.svg" width="112" height="112" alt="LexoraPDF 标志">
 
-# LexoraPDF
+# LexoraPDF 译页
 
 **现代、轻量的 PDF 阅读应用**
 
