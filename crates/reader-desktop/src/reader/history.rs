@@ -9,10 +9,10 @@ pub(super) struct Panel {
     pub(super) store: History,
     entries: Vec<Entry>,
     scroll: UniformListScrollHandle,
-    revision: u64,
-    busy: bool,
+    pending: Option<Task<()>>,
+    opening: Option<Task<()>>,
     error: Option<&'static str>,
-    pub visible: bool,
+    pub overlay_open: bool,
     pub confirming: bool,
 }
 
@@ -22,28 +22,33 @@ impl Panel {
             store,
             entries: Vec::new(),
             scroll: UniformListScrollHandle::new(),
-            revision: 0,
-            busy: false,
+            pending: None,
+            opening: None,
             error: None,
-            visible: false,
+            overlay_open: false,
             confirming: false,
         }
     }
 
+    fn busy(&self) -> bool {
+        self.pending.is_some() || self.opening.is_some()
+    }
+
     pub fn hide(&mut self) {
-        self.visible = false;
+        self.overlay_open = false;
         self.confirming = false;
+        self.opening = None;
     }
 }
 
 impl Reader {
     pub(super) fn toggle_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.history.visible {
+        if self.history.overlay_open {
             self.history.hide();
         } else {
             self.gesture = None;
-            self.history.visible = true;
-            self.history.scroll = UniformListScrollHandle::new();
+            // On the welcome page Ctrl+H just refreshes the permanent list.
+            self.history.overlay_open = self.file.is_some();
             self.update_history(HistoryCommand::List, w, cx);
         }
         cx.notify();
@@ -56,20 +61,19 @@ impl Reader {
         cx: &mut Context<Self>,
     ) {
         let h = &mut self.history;
-        h.revision += 1;
-        h.busy = true;
+        if matches!(command, HistoryCommand::List) {
+            h.scroll = UniformListScrollHandle::new();
+        }
+        h.opening = None;
         h.confirming = false;
         h.error = None;
-        let revision = h.revision;
         let reply = h.store.request(command);
-        cx.spawn_in(w, async move |weak, cx| {
+        // Replacing the task drops a stale reply, while queued writes still finish.
+        h.pending = Some(cx.spawn_in(w, async move |weak, cx| {
             let result = reply.await;
             let _ = weak.update_in(cx, |s, _, cx| {
                 let h = &mut s.history;
-                if h.revision != revision {
-                    return;
-                }
-                h.busy = false;
+                h.pending = None;
                 match result {
                     Ok(entries) => {
                         #[cfg(feature = "ui-test")]
@@ -82,26 +86,20 @@ impl Reader {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn reopen(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        // Checking a disconnected drive may block. Keep the current document
-        // open while the check runs and ignore it if the panel was dismissed.
-        let revision = self.history.revision;
-        self.history.busy = true;
+        // A disconnected drive may block. Dismissing history or choosing another
+        // action cancels the reopen without interrupting a sidebar list update.
         let check = cx
             .background_executor()
             .spawn(async move { path.is_file().then_some(path) });
-        cx.spawn_in(w, async move |weak, cx| {
+        self.history.opening = Some(cx.spawn_in(w, async move |weak, cx| {
             let path = check.await;
             let _ = weak.update_in(cx, |s, w, cx| {
-                if s.history.revision != revision || !s.history.visible {
-                    return;
-                }
-                s.history.busy = false;
+                s.history.opening = None;
                 if let Some(path) = path {
                     s.change_file(Some(path), None, w, cx);
                 } else {
@@ -110,12 +108,12 @@ impl Reader {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
     fn history_row(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let sidebar = !self.history.overlay_open;
         let id = entry.id;
         let progress = if self.progress.as_ref().is_some_and(|p| p.id == id) {
             self.view.as_ref().map(|v| (v.current(), v.count()))
@@ -129,59 +127,71 @@ impl Reader {
             .to_string_lossy()
             .into_owned();
         let folder = path.parent().unwrap_or(&path).display().to_string();
-        let enabled = !self.history.busy;
+        let enabled = !self.history.busy();
         let file = row()
             .id(("recent-file", id as u64))
+            .role(Role::Button)
+            .aria_label(name.clone())
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(p(13.))
+            .gap(p(if sidebar { 8. } else { 13. }))
             .child(
                 row()
-                    .size(p(36.))
+                    .size(p(if sidebar { 32. } else { 36. }))
                     .rounded(p(8.))
                     .flex_shrink_0()
                     .justify_center()
                     .bg(rgb(0xe9f2ff))
                     .text_color(rgb(BLUE))
                     .child(icon("file-text", 19.)),
-            )
+            );
+        let details = column()
+            .flex_1()
+            .min_w_0()
+            .gap(p(3.))
+            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
             .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(p(3.))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(p(12.))
-                            .text_color(rgb(MUTED))
-                            .child(folder),
-                    ),
-            )
-            .child(
+                div()
+                    .truncate()
+                    .text_size(p(12.))
+                    .text_color(rgb(MUTED))
+                    .child(folder),
+            );
+        let pages = progress.map(|(page, count)| {
+            div()
+                .flex_shrink_0()
+                .text_size(p(12.))
+                .text_color(rgb(BLUE))
+                .child(format!("第 {} / {} 页", page + 1, count))
+        });
+        let date = div()
+            .truncate()
+            .text_size(p(12.))
+            .text_color(rgb(MUTED))
+            .child(entry.opened_at.clone());
+        let file = if sidebar {
+            let tip: SharedString = format!("{}\n{}", path.display(), entry.opened_at).into();
+            file.child(details.child(row().gap(p(8.)).children(pages).child(date)))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        } else {
+            file.child(details).child(
                 column()
                     .items_end()
                     .gap(p(3.))
                     .flex_shrink_0()
-                    .text_size(p(12.))
-                    .text_color(rgb(MUTED))
-                    .when_some(progress, |d, (page, count)| {
-                        d.child(div().text_color(rgb(BLUE)).child(format!(
-                            "第 {} / {} 页",
-                            page + 1,
-                            count
-                        )))
-                    })
-                    .child(entry.opened_at.clone()),
+                    .children(pages)
+                    .child(date),
             )
-            .when(enabled && !self.unavailable, |d| {
-                d.cursor_pointer()
-                    .on_click(cx.listener(move |s, _, w, cx| s.reopen(path.clone(), w, cx)))
-            });
+        };
+        let file = file.when(enabled && !self.unavailable, |d| {
+            d.cursor_pointer()
+                .on_click(cx.listener(move |s, _, w, cx| s.reopen(path.clone(), w, cx)))
+        });
         let remove = row()
             .id(("remove-history", id as u64))
+            .role(Role::Button)
+            .aria_label("删除这条历史记录")
             .size(p(30.))
             .rounded(p(6.))
             .flex_shrink_0()
@@ -199,21 +209,21 @@ impl Reader {
         row()
             .id(("history-row", id as u64))
             .w_full()
-            .h(p(66.))
-            .px(p(21.))
-            .gap(p(16.))
+            .h(p(if sidebar { 84. } else { 66. }))
+            .px(p(if sidebar { 14. } else { 21. }))
+            .gap(p(if sidebar { 6. } else { 16. }))
             .border_b_1()
             .border_color(rgb(0xeff3f8))
             .hover(|s| s.bg(rgb(0xf3f8ff)))
-            .child(file)
-            .child(remove)
+            .child(file.test_support())
+            .child(remove.test_support())
     }
 
     fn history_content(&self, cx: &Context<Self>) -> Div {
         let h = &self.history;
         let body = column().relative().flex_1().min_h_0();
         let Some(latest) = h.entries.first() else {
-            let label = if h.busy {
+            let label = if h.busy() {
                 "正在读取历史记录…"
             } else if h.error.is_some() {
                 "暂时无法显示历史记录"
@@ -261,6 +271,8 @@ impl Reader {
             return body
                 .items_center()
                 .justify_center()
+                .px(p(16.))
+                .text_center()
                 .gap(p(12.))
                 .child(
                     div()
@@ -271,7 +283,7 @@ impl Reader {
                 .child(
                     div()
                         .text_color(rgb(MUTED))
-                        .child("将同时清除阅读进度，原 PDF 文件会保留。"),
+                        .child("同时清除阅读进度，保留原 PDF 文件。"),
                 )
                 .child(row().mt(p(10.)).gap(p(12.)).child(cancel).child(clear));
         }
@@ -293,10 +305,11 @@ impl Reader {
 
     pub(super) fn history_panel(&self, cx: &Context<Self>) -> Div {
         let h = &self.history;
+        let sidebar = !h.overlay_open;
         let title = row()
-            .gap(p(10.))
-            .h(p(60.))
-            .px(p(21.))
+            .gap(p(if sidebar { 8. } else { 10. }))
+            .h(p(if sidebar { 52. } else { 60. }))
+            .px(p(if sidebar { 14. } else { 21. }))
             .flex_shrink_0()
             .border_b_1()
             .border_color(rgb(LINE))
@@ -310,11 +323,12 @@ impl Reader {
             .child(
                 div()
                     .flex_1()
+                    .truncate()
                     .text_size(p(12.))
                     .text_color(rgb(MUTED))
                     .child(format!("{} 个文件", h.entries.len())),
             )
-            .when(!h.confirming && !h.entries.is_empty() && !h.busy, |d| {
+            .when(!h.confirming && !h.entries.is_empty() && !h.busy(), |d| {
                 d.child(
                     row()
                         .id("clear-history")
@@ -333,25 +347,29 @@ impl Reader {
                         .test_support(),
                 )
             })
-            .child(
-                row()
-                    .id("close-history")
-                    .size(p(29.))
-                    .rounded(p(5.))
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xeaf2fa)))
-                    .child(icon("close", 17.))
-                    .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
-            );
+            .when(h.overlay_open, |d| {
+                d.child(
+                    row()
+                        .id("close-history")
+                        .size(p(29.))
+                        .rounded(p(5.))
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xeaf2fa)))
+                        .child(icon("close", 17.))
+                        .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
+                )
+            });
         let error = h.error.map(|message| {
-            row()
+            column()
                 .id("history-error")
                 .role(Role::Label)
                 .aria_label(message)
                 .aria_value(message)
-                .h(p(42.))
-                .px(p(21.))
+                .min_h(p(42.))
+                .justify_center()
+                .px(p(if sidebar { 14. } else { 21. }))
+                .py(p(8.))
                 .flex_shrink_0()
                 .bg(rgb(PAPER))
                 .border_t_1()
@@ -361,6 +379,22 @@ impl Reader {
                 .child(message)
                 .test_support()
         });
+        let panel = column()
+            .overflow_hidden()
+            .bg(rgb(0xffffff))
+            .child(title)
+            .child(self.history_content(cx))
+            .children(error);
+        if sidebar {
+            return panel
+                .w(relative(0.36))
+                .min_w(p(304.))
+                .max_w(p(432.))
+                .flex_shrink_0()
+                .rounded(p(10.))
+                .border_1()
+                .border_color(rgb(LINE));
+        }
         div()
             .absolute()
             .inset_0()
@@ -378,18 +412,13 @@ impl Reader {
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
             )
             .child(
-                column()
+                panel
                     .occlude()
                     .size_full()
                     .max_w(p(710.))
                     .max_h(p(498.))
                     .rounded(p(12.))
-                    .overflow_hidden()
-                    .shadow_lg()
-                    .bg(rgb(0xffffff))
-                    .child(title)
-                    .child(self.history_content(cx))
-                    .children(error),
+                    .shadow_lg(),
             )
     }
 }

@@ -104,7 +104,7 @@ impl Reader {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.focus.is_focused(w) && !self.settings.visible() && !self.history.visible {
+        if self.focus.is_focused(w) && !self.settings.visible() && !self.history.overlay_open {
             self.command(Action::Copy, w, cx);
         } else {
             cx.propagate();
@@ -211,7 +211,7 @@ impl Reader {
             cx.stop_propagation();
             return;
         }
-        if self.view.is_none() || self.history.visible {
+        if self.view.is_none() || self.history.overlay_open {
             return;
         }
         let action = match k.key.as_str() {
@@ -248,7 +248,7 @@ impl Reader {
             cx.stop_propagation();
             return;
         }
-        if self.history.visible {
+        if self.history.overlay_open || self.history.confirming {
             match key {
                 "escape" if self.history.confirming => self.history.confirming = false,
                 "escape" => self.history.hide(),

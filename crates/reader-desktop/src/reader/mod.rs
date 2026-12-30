@@ -312,6 +312,10 @@ impl Reader {
             open,
             ..Intent::default()
         });
+        if self.file.is_none() {
+            // The history FIFO processes the final progress save before this list.
+            self.update_history(HistoryCommand::List, window, cx);
+        }
         cx.notify();
     }
 

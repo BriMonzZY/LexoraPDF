@@ -83,7 +83,7 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if self.history.visible || !self.auto_translate || !self.selection_ready() {
+        if self.history.overlay_open || !self.auto_translate || !self.selection_ready() {
             return None;
         }
         let state = self.translation.state();

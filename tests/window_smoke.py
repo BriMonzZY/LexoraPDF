@@ -683,17 +683,14 @@ def progress():
             "history",
             None,
             [
-                "key ctrl-h",
-                "wait 300",
-                "click 340 271",
+                "click 150 178",  # first row in the welcome sidebar
                 "wait 600",
                 "key ctrl-2",
                 "key down",
                 "key down",
                 "key ctrl-w",  # close document without waiting for a timer
-                "key ctrl-h",
                 "wait 300",
-                "click 340 271",
+                "click 150 178",
                 "wait 600",
                 "screenshot target/resume-fit.png",
             ],
@@ -783,12 +780,20 @@ def history():
 
         def records():
             with closing(sqlite3.connect(database)) as db:
-                return [
-                    Path(path)
-                    for (path,) in db.execute(
-                        "SELECT path FROM recent_files ORDER BY id DESC"
+                return {
+                    Path(path): row_id
+                    for row_id, path in db.execute(
+                        "SELECT id, path FROM recent_files ORDER BY id DESC"
                     )
-                ]
+                }
+
+        def found(name):
+            replies = (TARGET / f"history-{name}.jsonl").read_text(encoding="utf8")
+            return [
+                r["elements"]
+                for r in map(json.loads, replies.splitlines())
+                if "elements" in r
+            ]
 
         def start(name, source, steps, expect_pdf=True):
             return run(
@@ -809,17 +814,18 @@ def history():
         start("second", BOOKMARKS, [])
         start("third", chinese, [])
         start("invalid", ROOT / "Cargo.toml", [], False)
-        assert records() == [chinese, BOOKMARKS, FIXTURE]
+        entries = records()
+        assert list(entries) == [chinese, BOOKMARKS, FIXTURE]
         # Open a history item from the welcome screen, remove the middle
         # entry while reading, cancel a bulk clear, and restart the app.
         trace = start(
             "remove",
             None,
             [
-                "click id:history",
-                "wait 350",
+                "find id:history",
+                f"find id:recent-file-{entries[BOOKMARKS]}",
                 "screenshot target/history-start.png",
-                "click 340 336",
+                f"click id:recent-file-{entries[BOOKMARKS]}",
                 "wait 650",
                 "click id:history",
                 "wait 300",
@@ -840,16 +846,39 @@ def history():
                 "key ctrl-h",
                 "wait 300",
                 "screenshot target/history-narrow.png",
+                "key escape",
+                "key ctrl-w",
+                "wait 300",
+                "find id:history",
+                f"find id:recent-file-{entries[FIXTURE]}",
+                "screenshot target/history-home-narrow.png",
             ],
         )
         assert "current_page=2" in trace
-        assert records() == [BOOKMARKS, FIXTURE]
+        button, [wide], narrow_button, [narrow] = found("remove")
+        assert not button and not narrow_button
+        for item, doc, width in [(wide, BOOKMARKS, 1140), (narrow, FIXTURE, 650)]:
+            assert item["label"] == doc.name
+            assert item["bounds"]["x"] + item["bounds"]["width"] < width / 2
+        entries = records()
+        assert list(entries) == [BOOKMARKS, FIXTURE]
         start(
             "clear",
             None,
             [
+                "resize 650 430",
+                "wait 200",
                 "key ctrl-h",
                 "wait 300",
+                "click id:clear-history",
+                "wait 200",
+                "screenshot target/history-home-confirm.png",
+                "key escape",
+                "wait 200",
+                f"click id:remove-history-{entries[FIXTURE]}",
+                "wait 300",
+                f"find id:recent-file-{entries[FIXTURE]}",
+                f"find id:recent-file-{entries[BOOKMARKS]}",
                 "click id:clear-history",
                 "wait 200",
                 "click id:confirm-clear",
@@ -858,7 +887,9 @@ def history():
             ],
             False,
         )
-        assert records() == []
+        removed, [remaining] = found("clear")
+        assert not removed and remaining["bounds"]["x"] < 50
+        assert not records()
         # Simulate old files having been moved since the last session. Only the
         # isolated fixture database is populated, no real source is moved.
         moved = [profile / f"已移动的文件 {i:02}.pdf" for i in range(18)]
@@ -868,6 +899,25 @@ def history():
                 [(str(p),) for p in moved],
             )
             db.commit()
+        oldest = records()[moved[0]]
+        start(
+            "home-scroll",
+            None,
+            [
+                "resize 650 430",
+                "wait 250",
+                "scroll 145 300 0 -3000",
+                "wait 300",
+                f"click id:recent-file-{oldest}",
+                "wait 250",
+                "find id:history-error",
+                "screenshot target/history-home-missing.png",
+            ],
+            False,
+        )
+        [error], = found("home-scroll")
+        assert "找不到文件" in error["label"]
+        assert error["bounds"]["height"] > 42  # two lines in the narrow sidebar
         trace = start(
             "scroll",
             FIXTURE,
@@ -891,10 +941,9 @@ def history():
             ],
         )
         assert "current_page=2" in trace
-        replies = (TARGET / "history-scroll.jsonl").read_text(encoding="utf8")
-        idle, missing = [r["elements"] for r in map(json.loads, replies.splitlines()) if "elements" in r]
+        idle, missing = found("scroll")
         assert not idle and "找不到文件" in missing[0]["label"]
-        assert records() == [FIXTURE, *reversed(moved[1:])]
+        assert list(records()) == [FIXTURE, *reversed(moved[1:])]
         for path, before in originals.items():
             assert (path.read_bytes(), path.stat().st_mtime_ns) == before
         print(

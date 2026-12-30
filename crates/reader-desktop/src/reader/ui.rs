@@ -132,24 +132,27 @@ impl Reader {
         )
         .role(Role::Button)
         .aria_label("打开 PDF");
-        let history = tool(
-            "history",
-            if wide || self.view.is_none() {
-                "历史"
-            } else {
-                ""
-            },
-            "file-clock",
-            Action::History,
-            true,
-            cx,
-        )
-        .when(self.history.visible, |d| {
+        let active = |d: Stateful<Div>| {
             d.bg(rgb(0xe0efff))
                 .border_color(rgb(0xb6d5f9))
                 .text_color(rgb(BLUE))
-        })
-        .test_support();
+        };
+        let history = || {
+            tool(
+                "history",
+                if wide || self.view.is_none() {
+                    "历史"
+                } else {
+                    ""
+                },
+                "file-clock",
+                Action::History,
+                true,
+                cx,
+            )
+            .when(self.history.overlay_open, active)
+            .test_support()
+        };
         let settings = tool(
             "translation-settings",
             if self.view.is_none() {
@@ -167,18 +170,19 @@ impl Reader {
         .test_support();
         let Some(v) = &self.view else {
             return bar
-                .child(row().gap(p(6.)).child(open).child(history).child(settings))
+                .child(
+                    row()
+                        .gap(p(6.))
+                        .child(open)
+                        .when(self.file.is_some(), |d| d.child(history()))
+                        .child(settings),
+                )
                 .when(self.file.is_some() && !self.unavailable, |d| {
                     d.child(button("close", "关闭", "close", Action::Close, true, cx))
                 });
         };
         let zoom = format!("{:.0}%", v.scale(v.current()) * 100.);
         let page = v.current();
-        let active = |d: Stateful<Div>| {
-            d.bg(rgb(0xe0efff))
-                .border_color(rgb(0xb6d5f9))
-                .text_color(rgb(BLUE))
-        };
         let on_change = cx.listener(Self::set_auto_translate);
         let translate = button_face(
             base::Switch::new("auto-translate"),
@@ -205,7 +209,7 @@ impl Reader {
                     .aria_label("目录")
                     .when(self.sidebar, active),
             )
-            .child(history)
+            .child(history())
             .child(
                 tool(
                     "find",
@@ -389,6 +393,7 @@ impl Reader {
     fn empty(&self, cx: &Context<Self>) -> Div {
         let body = column()
             .flex_1()
+            .min_w_0()
             .items_center()
             .justify_center()
             .gap(p(13.))
@@ -438,6 +443,7 @@ impl Reader {
                 div()
                     .text_size(p(14.))
                     .text_color(rgb(MUTED))
+                    .text_center()
                     .child("将文件拖到此处，或按 Ctrl + O 选择本地文件"),
             )
             .child(
@@ -570,6 +576,14 @@ impl Render for Reader {
         super::canvas::sync_pan_cursor(cursor);
         let body = if let Some(v) = &self.view {
             self.canvas(v, cursor, w, cx)
+        } else if self.file.is_none() {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(p(PAD))
+                .child(self.history_panel(cx))
+                .child(self.empty(cx))
         } else {
             self.empty(cx)
         };
@@ -602,7 +616,9 @@ impl Render for Reader {
                     .flex_1()
                     .min_h_0()
                     .child(body)
-                    .when(self.history.visible, |d| d.child(self.history_panel(cx))),
+                    .when(self.history.overlay_open, |d| {
+                        d.child(self.history_panel(cx))
+                    }),
             )
             .child(self.status(wide))
             .children(self.popup_drag_layer(cx))
