@@ -29,7 +29,18 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 
 ## 直接运行
 
-在本次工作区双击 [LexoraPDF.exe](dist/LexoraPDF-x64/LexoraPDF.exe)，或者将 [便携包](dist/LexoraPDF-x64.zip) 整体解压。保留程序同目录下的 `pdfium.dll`。可以用包内的 `example.pdf` 试读。需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+从 [发布页](https://github.com/BriMonzZY/LexoraPDF/releases/latest) 选择安装版或便携版。两者都需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库，都附带 `example.pdf` 供试读。
+
+- 使用**安装版**时，运行 `LexoraPDF-x64-Setup.exe`，按提示安装到当前账户。默认目录为 `%LOCALAPPDATA%\Programs\LexoraPDF`，安装后可以从开始菜单启动。升级时请先退出阅读器，再运行新版安装包并沿用原目录。
+- 使用**便携版**时，将 `LexoraPDF-x64.zip` 整体解压，双击 `LexoraPDF.exe`。保留程序同目录下的 `pdfium.dll`。
+
+### 卸载与清除数据
+
+先关闭阅读器，在 Windows「设置 → 应用 → 已安装的应用」中卸载 LexoraPDF，或双击安装目录里的 `Uninstall.exe`。
+
+**默认保留用户数据。** 如需清除，勾选「同时清除当前账户的所有 LexoraPDF 用户数据」并再次确认。此操作会清除阅读历史、进度、主题、翻译设置和已保存的 API 密钥。**安装版与便携版共用这些数据**，清除后两者都会受到影响。你的 PDF 文档、其他 Windows 账户的数据和旧版 `PDFReader` 数据库会保留。主动清除后，重装不会自动导回旧版历史。
+
+### 常用操作
 
 | 目的 | 操作 |
 | --- | --- |
@@ -116,7 +127,17 @@ cargo test --locked --workspace
 .\packaging\windows\build.ps1
 ```
 
-发布新版本前，将根目录 `Cargo.toml` 中的 `workspace.package.version` 与发布标签对应（例如 `0.3.0` 对应 `v0.3.0`），同步更新 `Cargo.lock`。程序文件属性和更新检查均使用该版本号。打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
+发布新版本前，将根目录 `Cargo.toml` 中的 `workspace.package.version` 与发布标签对应（例如 `0.3.1` 对应 `v0.3.1`），同步更新 `Cargo.lock`。程序文件属性、安装包和更新检查均使用该版本号。打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。
+
+要同时生成 `dist/LexoraPDF-x64-Setup.exe`，运行以下命令。
+
+```powershell
+.\packaging\windows\build.ps1 -Installer
+```
+
+脚本优先使用本机的 [NSIS](https://nsis.sourceforge.io/Download) 编译器，也可以通过 `-MakeNsis 'D:\NSIS\makensis.exe'` 指定路径。未找到时，脚本下载 NSIS 3.13 便携版到 `target/installer-tools`，校验 SHA-256 后解压。依赖和编译器已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。
+
+在尚未安装 LexoraPDF 的 Windows 测试账户中运行 `python tests/windows_installer.py`，验证安装、覆盖更新、阅读样例、卸载和数据清除。测试临时注册当前账户的卸载项及开始菜单快捷方式，阅读和清除操作使用独立的临时数据目录。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
 
 在 Windows 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/settings_smoke.py`。测试使用临时配置和本地 HTTPS 服务验证主题保存、检查更新和翻译设置，无需真实 API 密钥。
 

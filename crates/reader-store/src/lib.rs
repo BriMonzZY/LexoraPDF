@@ -14,6 +14,8 @@ use std::{
 };
 
 const HISTORY_DB: &str = "history.sqlite3";
+// The uninstaller leaves this empty marker only when a legacy database exists.
+const SKIP_LEGACY_IMPORT: &str = ".skip-legacy-import";
 
 pub struct Store(Connection);
 
@@ -29,7 +31,10 @@ fn open_in(base: &Path) -> Result<Store> {
     let dir = base.join("LexoraPDF");
     fs::create_dir_all(&dir)?;
     let path = dir.join(HISTORY_DB);
-    if !path.try_exists()? {
+    let marker = dir.join(SKIP_LEGACY_IMPORT);
+    let new_database = !path.try_exists()?;
+    let skip_import = new_database && marker.try_exists()?;
+    if new_database && !skip_import {
         let legacy = base.join("PDFReader").join(HISTORY_DB);
         if legacy.try_exists()? {
             // Ask SQLite for a consistent snapshot, including any committed WAL pages.
@@ -47,7 +52,12 @@ fn open_in(base: &Path) -> Result<Store> {
             }
         }
     }
-    Store::init(Connection::open(path)?)
+    let store = Store::init(Connection::open(path)?)?;
+    // Once a new database exists it prevents further imports on its own.
+    if skip_import {
+        let _ = fs::remove_file(marker);
+    }
+    Ok(store)
 }
 
 impl Store {
@@ -667,6 +677,25 @@ mod tests {
         drop(migrated);
         assert!(open_in(tmp.path())?.execute(Command::List)?.is_empty());
         assert_eq!(Store::load(&legacy.0, &hash, 4)?, Some(p));
+        Ok(())
+    }
+
+    #[test]
+    fn uninstall_cleanup_prevents_reimporting_legacy_history() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let old = tmp.path().join("PDFReader");
+        fs::create_dir(&old)?;
+        let mut legacy = Store::init(Connection::open(old.join(HISTORY_DB))?)?;
+        legacy.record("旧文档.pdf".into(), known([5; 32]), 4)?;
+        let dir = tmp.path().join("LexoraPDF");
+        fs::create_dir(&dir)?;
+        let marker = dir.join(SKIP_LEGACY_IMPORT);
+        fs::write(&marker, [])?;
+
+        assert!(open_in(tmp.path())?.execute(Command::List)?.is_empty());
+        assert!(!marker.try_exists()?);
+        assert!(open_in(tmp.path())?.execute(Command::List)?.is_empty());
+        assert_eq!(legacy.execute(Command::List)?.len(), 1);
         Ok(())
     }
 

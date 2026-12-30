@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "LexoraPDF"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -6015,7 +6015,7 @@ dependencies = [
 
 [[package]]
 name = "reader-ai"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "reader-app",
@@ -6031,7 +6031,7 @@ dependencies = [
 
 [[package]]
 name = "reader-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "reader-core",
@@ -6042,11 +6042,11 @@ dependencies = [
 
 [[package]]
 name = "reader-core"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "reader-pdf"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "pdfium-render",
@@ -6059,7 +6059,7 @@ dependencies = [
 
 [[package]]
 name = "reader-store"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "reader-app",
@@ -6070,7 +6070,7 @@ dependencies = [
 
 [[package]]
 name = "reader-view-logic"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "reader-core",
 ]

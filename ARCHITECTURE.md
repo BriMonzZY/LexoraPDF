@@ -195,7 +195,7 @@ LexoraPDF/
 
 ### 数据模型
 
-当前版本使用 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`。新库不存在而旧库存在时，存储线程以只读方式连接旧库，用 SQLite 的 `VACUUM INTO` 创建快照，再将快照移到新位置。并发启动时只允许第一个成功的快照生效，已有新库不会被覆盖。
+当前版本使用 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`。首次启动时，若新库不存在且用户未在卸载时选择清除数据，存储线程以只读方式连接已有的 `%LOCALAPPDATA%\PDFReader\history.sqlite3`，用 SQLite 的 `VACUUM INTO` 创建快照，再将快照移到新位置。并发启动时只允许第一个成功的快照生效，已有新库不会被覆盖。
 
 数据库版本 2 增加内容指纹列和 `documents` 表。阅读进度始终以完整文件的 SHA-256 为键。存储线程在同一事务中按路径更新历史、分配新编号、按指纹读取进度。窗口在首次显示前应用进度，后台补齐尺寸时按页内锚点修正位置。
 
@@ -256,7 +256,9 @@ LexoraPDF/
 
 ### 安装包与启动检查
 
-首个交付目标为 Windows x64，先验证便携目录，再制作 NSIS 安装包。随包提供桌面程序、匹配的 `pdfium.dll`、图标资源和第三方声明。通过 [`rusqlite` 的 `bundled` 特性](https://github.com/rusqlite/rusqlite#usage)将 SQLite 编入程序。用户数据写入当前用户的应用数据目录，与安装目录分开。
+[打包脚本](packaging/windows/build.ps1) 用同一份文件清单生成 Windows x64 便携 ZIP 和可选的 [NSIS 安装包](packaging/windows/installer.nsi)。随包提供桌面程序、匹配的 `pdfium.dll`、图标资源和第三方声明。通过 [`rusqlite` 的 `bundled` 特性](https://github.com/rusqlite/rusqlite#usage)将 SQLite 编入程序。安装程序默认写入 `%LOCALAPPDATA%\Programs\LexoraPDF`，在当前账户的开始菜单和 `HKCU` 登记程序与卸载入口。卸载程序按安装清单删除文件，保留用户放入目录的其他文件。
+
+两种版本共用 `%LOCALAPPDATA%\LexoraPDF` 下的用户数据。卸载默认保留数据，只有用户勾选并再次确认才会清除 SQLite 主库、日志、共享内存文件和 `credentials` 中的密钥密文。若旧版数据库仍存在，卸载程序会在数据目录留下不含用户信息的空文件 `.skip-legacy-import`。[存储线程](crates/reader-store/src/lib.rs) 检测到该标记后跳过旧库导入，成功创建新库后移除标记。旧库始终保持原样。
 
 - 按 [`pdfium-render` 的动态绑定说明](https://github.com/ajrcarey/pdfium-render#dynamic-linking)固定 crate、PDFium API 特性和 DLL 构建版本，记录架构、来源及文件校验值。`Cargo.lock` 无法单独固定外部 DLL。若后续支持 ARM64，单独出包并验证对应架构。
 - 启动时从安装目录解析[绝对路径加载 DLL](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-security)。缺失、位数错误或符号不兼容时给出修复提示，不回退到 PDF 所在目录搜索。在发布测试中用小样本验证打开、渲染与取字。

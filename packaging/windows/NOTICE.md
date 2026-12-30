@@ -1,12 +1,18 @@
 # LexoraPDF · Windows x64
 
-将压缩包解压到本地，保留同目录下的 `LexoraPDF.exe` 和 `pdfium.dll`。双击程序后按 Ctrl + O，或将 `example.pdf` 拖入窗口。阅读支持离线使用，原 PDF 始终只读。运行环境需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+安装版可从开始菜单启动，默认安装目录为 `%LOCALAPPDATA%\Programs\LexoraPDF`。便携版请将压缩包整体解压，保留同目录下的 `LexoraPDF.exe` 和 `pdfium.dll`。启动后按 Ctrl + O，或将 `example.pdf` 拖入窗口。阅读支持离线使用，原 PDF 始终只读。运行环境需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库。
+
+## 卸载与清除数据
+
+关闭所有 LexoraPDF 窗口后，双击安装目录中的 `Uninstall.exe`，也可以从 Windows 设置的「已安装的应用」卸载。默认保留用户数据。
+
+勾选「同时清除当前账户的所有 LexoraPDF 用户数据」并再次确认，会永久清除阅读历史、进度、主题、翻译设置和保存的 API 密钥。安装版与便携版共用这些数据。清除操作保留你的 PDF 文档、其他 Windows 账户的数据和旧版 `PDFReader` 的原始数据库。清除后再次启动不会重新导入旧版历史。
 
 ## 软件设置
 
 点击工具栏齿轮或按 Ctrl + 逗号打开“软件设置”。在“通用设置”中选择“跟随系统”（默认）、“浅色”或“深色”。主题立即生效并自动保存，PDF 页面和缩略图保留原色。
 
-点击“检查更新”查询 GitHub 上的最新正式版。检查时不会发送文档内容或翻译密钥。发现新版后，点击“前往下载”在浏览器中打开发布页，手动下载便携包。
+点击“检查更新”查询 GitHub 上的最新正式版。检查时不会发送文档内容或翻译密钥。发现新版后，点击“前往下载”在浏览器中打开发布页。安装版请退出阅读器后运行新版安装包，沿用原目录更新。便携版请下载并解压新版 ZIP。
 
 ## 划词翻译
 
@@ -41,4 +47,4 @@ LexoraPDF 首次创建数据库时会自动导入旧版的打开历史和已有�
 - PDFium 151.0.7891.0，Windows x64，无 V8 或 XFA 扩展。来源为 [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F7891)，本项目取自 [pypdfium2 5.10.1](https://pypi.org/project/pypdfium2/5.10.1/) Windows x64 包的 `pypdfium2_raw`，保留原始 `version.json` 和对应的许可文件。SHA-256 为 `E66BD5AEFC2829F12EF41227F83A6EC6D60673EC77EF64153A05E7FFBAE9072E`。
 - [pdfium-render 0.9.8](https://docs.rs/pdfium-render/0.9.8/pdfium_render/) 通过 `pdfium_7881` 接口动态加载上述 DLL。DLL 的构建号和 Rust 绑定的接口基线分别固定。
 - 使用 [GPUI Kit 1.1.0](https://github.com/longbridge/gpui-kit/tree/v1.1.0)、GPUI 0.3.0 及 GPUI Kit Assets 提供的 Lucide 图标。阅读器的版式参考 [Argus 的浅色界面](https://github.com/Ray-lea/Argus/blob/8224a9afe3974e3826903db49c4b320aaf525386/docs/images/screenshot-light.png)，应用代码与书页标志独立实现。
-- 便携包的 `licenses/pdfium` 含 PDFium 和相关第三方库声明，`licenses/LICENSE-LUCIDE` 为工具栏图标许可，`licenses/rust.txt` 记录本次构建解析到的 Rust 包、声明的许可和包内附带的许可文本。
+- `LICENSE` 为 LexoraPDF 项目许可，`licenses/pdfium` 含 PDFium 和相关第三方库声明，`licenses/LICENSE-LUCIDE` 为工具栏图标许可，`licenses/rust.txt` 记录本次构建解析到的 Rust 包、声明的许可和包内附带的许可文本。

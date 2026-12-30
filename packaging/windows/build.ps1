@@ -1,9 +1,39 @@
-# Build the portable LexoraPDF package from the locked Rust graph.
+# Build the portable package and, with -Installer, a per-user Windows installer.
 [CmdletBinding()]
-param([switch]$Offline)
+param(
+    [switch]$Offline,
+    [switch]$Installer,
+    [string]$MakeNsis
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+
+function Get-NsisCompiler {
+    if ($MakeNsis) { return (Resolve-Path -LiteralPath $MakeNsis).Path }
+    $compiler = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue
+    if ($compiler) { return $compiler.Source }
+    $installed = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+    if (Test-Path -LiteralPath $installed) { return $installed }
+
+    # Cache the official portable compiler locally without a machine-wide install.
+    $tools = Join-Path $root 'target/installer-tools'
+    $archive = Join-Path $tools 'nsis-3.13.zip'
+    $checksum = 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8'
+    if (-not (Test-Path -LiteralPath $archive) -or (Get-FileHash -LiteralPath $archive).Hash -ne $checksum) {
+        if ($Offline) { throw 'Missing or invalid NSIS cache. Specify -MakeNsis or run once without -Offline.' }
+        New-Item -ItemType Directory -Force -Path $tools | Out-Null
+        $url = 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+        curl.exe --fail --location --silent --show-error --retry 2 --max-time 120 --output $archive $url
+        if ($LASTEXITCODE -or (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $checksum) {
+            throw 'Could not verify the NSIS download. Specify a local compiler with -MakeNsis.'
+        }
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
+    return (Join-Path $tools 'nsis-3.13/makensis.exe')
+}
+
+if ($Installer) { $compiler = Get-NsisCompiler }
 $oldCargo = $env:CARGO_HOME
 Push-Location -LiteralPath $root
 try {
@@ -25,7 +55,7 @@ try {
 
     $out = Join-Path $root 'dist/LexoraPDF-x64'
     New-Item -ItemType Directory -Force -Path "$out/licenses/pdfium" | Out-Null
-    Copy-Item -LiteralPath "$($metadata.target_directory)/release/LexoraPDF.exe","$pdf/pdfium.dll","$PSScriptRoot/NOTICE.md" -Destination $out
+    Copy-Item -LiteralPath "$($metadata.target_directory)/release/LexoraPDF.exe","$pdf/pdfium.dll","$PSScriptRoot/NOTICE.md",'LICENSE' -Destination $out
     # Notify Windows Explorer to refresh the icon when overwriting LexoraPDF.exe in place.
     try {
         if (-not ('LexoraShellNotify' -as [type])) {
@@ -44,7 +74,8 @@ try {
     }
     Copy-Item -LiteralPath "$pdf/version.json" -Destination "$out/licenses/pdfium"
     Copy-Item -LiteralPath "$PSScriptRoot/LICENSE-LUCIDE" -Destination "$out/licenses"
-    Get-ChildItem -File -LiteralPath "$pdf/licenses" | Copy-Item -Destination "$out/licenses/pdfium"
+    $pdfLicenses = Get-ChildItem -File -LiteralPath "$pdf/licenses" | Sort-Object Name
+    $pdfLicenses | Copy-Item -Destination "$out/licenses/pdfium"
     Copy-Item -LiteralPath 'tests/fixtures/bookmarks.pdf' -Destination "$out/example.pdf"
     if ((Get-FileHash -LiteralPath "$out/pdfium.dll").Hash -ne $hash) { throw 'PDFium copy failed.' }
 
@@ -69,9 +100,40 @@ try {
         [void]$credits.AppendLine()
     }
     [IO.File]::WriteAllText("$out/licenses/rust.txt",$credits.ToString())
+
+    # Use the same explicit file list for ZIP, installation and uninstallation.
+    # Never distribute extra documents or old files left in the portable directory.
+    $files = @(
+        'LexoraPDF.exe', 'pdfium.dll', 'example.pdf', 'LICENSE', 'NOTICE.md',
+        'licenses\LICENSE-LUCIDE', 'licenses\rust.txt', 'licenses\pdfium\version.json'
+    )
+    $files += $pdfLicenses | ForEach-Object { "licenses\pdfium\$($_.Name)" }
     $zip = Join-Path $root 'dist/LexoraPDF-x64.zip'
-    Compress-Archive -LiteralPath $out -DestinationPath $zip -Force
-    Get-Item -LiteralPath "$out/LexoraPDF.exe",$zip | Select-Object FullName,Length
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipArchive]::new([IO.File]::Create($zip), [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $files) {
+            $entry = 'LexoraPDF-x64/' + $file.Replace('\', '/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$out/$file", $entry)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    $outputs = @("$out/LexoraPDF.exe", $zip)
+    if ($Installer) {
+        $manifest = Join-Path $metadata.target_directory 'LexoraPDF-files.nsh'
+        $lines = foreach ($file in $files) {
+            if ($file -notmatch '^[a-zA-Z0-9_.\\-]+$') { throw "Unsupported package filename: $file" }
+            '!insertmacro ${Action} "' + $file + '"'
+        }
+        [IO.File]::WriteAllLines($manifest, [string[]]$lines)
+        $version = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart).0"
+        & $compiler /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$($info.ProductVersion)" "/DVERSION_NUM=$version" `
+            "/DMANIFEST=$manifest" "$PSScriptRoot/installer.nsi"
+        if ($LASTEXITCODE) { throw 'Installer build failed.' }
+        $outputs += Join-Path $root 'dist/LexoraPDF-x64-Setup.exe'
+    }
+    Get-Item -LiteralPath $outputs | Select-Object FullName,Length
 } finally {
     $env:CARGO_HOME = $oldCargo
     Pop-Location
