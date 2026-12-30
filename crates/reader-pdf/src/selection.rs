@@ -2,7 +2,8 @@ use super::{config, highlights};
 use anyhow::{Result, ensure};
 use pdfium_render::prelude::*;
 use reader_core::{
-    GlyphBounds, GlyphRect, Hit, RenderSpec, Selection, SelectionRequest, SelectionSpan, TextHitMap,
+    DRAG_TOLERANCE, GlyphBounds, GlyphRect, Hit, MAX_SELECTION_PAGES, RenderSpec, Selection,
+    SelectionRequest, SelectionSpan, TextHitMap, TextRun,
 };
 use std::ops::Range;
 
@@ -15,17 +16,20 @@ pub(super) fn hit_map(page: &PdfPage<'_>, spec: RenderSpec) -> Result<TextHitMap
         Ok((x.value, y.value))
     };
     let text = page.text()?;
+    let chars = text.chars();
+    let mut values = Vec::with_capacity(chars.len());
     let mut map = TextHitMap {
         top_left: corner(0, 0)?,
         top_right: corner(spec.w as i32, 0)?,
         bottom_left: corner(0, spec.h as i32)?,
-        glyphs: Vec::new(),
+        rotation: spec.rotation,
+        glyphs: Vec::with_capacity(chars.len()),
+        ..Default::default()
     };
-    for ch in text.chars().iter() {
-        if ch
-            .unicode_char()
-            .is_none_or(|c| c.is_whitespace() || c.is_control())
-        {
+    for ch in chars.iter() {
+        let value = ch.unicode_char();
+        values.push(value.unwrap_or('\u{fffd}'));
+        if value.is_none_or(|c| c.is_whitespace() || c.is_control()) {
             continue;
         }
         // The font cell covers short marks such as 一 and punctuation. Also
@@ -37,12 +41,13 @@ pub(super) fn hit_map(page: &PdfPage<'_>, spec: RenderSpec) -> Result<TextHitMap
         let Some(r) = cell.or(ink) else { continue };
         let ink = ink.unwrap_or(r);
         let pad = (r.width().value.max(r.height().value) * 0.24).clamp(2.5, 5.);
-        let cell = GlyphRect {
+        let bounds = |r: PdfRect| GlyphRect {
             left: r.left().value,
             right: r.right().value,
             bottom: r.bottom().value,
             top: r.top().value,
         };
+        let cell = bounds(r);
         let target = GlyphRect {
             left: (cell.left - 1.).min(ink.left().value - pad),
             right: (cell.right + 1.).max(ink.right().value + pad),
@@ -53,6 +58,31 @@ pub(super) fn hit_map(page: &PdfPage<'_>, spec: RenderSpec) -> Result<TextHitMap
             index: ch.index(),
             cell,
             target,
+            ink: bounds(ink),
+        });
+    }
+    for row in reading_order(&chars, &values, page.width().value) {
+        // Most rows are a single segment. On mixed rows, test neighbouring
+        // visible glyphs (including the intervening spaces) once at load time.
+        // This keeps separate labels on a shared baseline from filling the gap.
+        let mut start = row.start;
+        if text.segments_subset(row.start, row.len()).len() > 1 {
+            let first = map.glyphs.partition_point(|g| g.index < row.start);
+            let end = map.glyphs.partition_point(|g| g.index < row.end);
+            for pair in map.glyphs[first..end].windows(2) {
+                let (a, b) = (pair[0].index, pair[1].index);
+                if text.segments_subset(a, b - a + 1).len() > 1 {
+                    map.runs.push(TextRun {
+                        characters: start..b,
+                        starts_row: start == row.start,
+                    });
+                    start = b;
+                }
+            }
+        }
+        map.runs.push(TextRun {
+            characters: start..row.end,
+            starts_row: start == row.start,
         });
     }
     Ok(map)
@@ -81,8 +111,9 @@ fn locate(
     let mut index = near(3., 3.);
     if head && index.is_none() {
         let extent = page.width().value.max(page.height().value);
-        index = near(18., 24.)
-            .or_else(|| near(extent, 24.))
+        let (width, height) = DRAG_TOLERANCE;
+        index = near(width, height)
+            .or_else(|| near(extent, height))
             .or_else(|| near(extent, extent));
     }
     Ok(index)
@@ -193,7 +224,10 @@ pub(super) fn resolve(doc: &PdfDocument<'_>, request: SelectionRequest) -> Resul
     };
     let lo = a.spec.page.min(b.spec.page);
     let hi = a.spec.page.max(b.spec.page);
-    ensure!(hi - lo < 64, "一次最多选择 64 页文字");
+    ensure!(
+        hi - lo < MAX_SELECTION_PAGES,
+        "一次最多选择 {MAX_SELECTION_PAGES} 页文字"
+    );
     let mut selected = Selection {
         reversed: a.spec.page > b.spec.page,
         ..Selection::default()

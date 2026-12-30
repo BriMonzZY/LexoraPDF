@@ -24,7 +24,7 @@ use gpui_kit::{
 use reader_app::history::{Command as HistoryCommand, History};
 use reader_app::translation::{SelectionTranslation, State as TranslationState};
 use reader_app::{Commands, Event, Intent, OpenError, OpenFile, Updates};
-use reader_core::{Hit, RenderSpec, Selection, SelectionRequest};
+use reader_core::{DragPreview, Hit, RenderSpec, Selection, SelectionRequest};
 use reader_view_logic::{Layout, Outline, Scrollbar, Zoom};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
@@ -115,6 +115,7 @@ pub struct Reader {
     unavailable: bool,
     gesture: Option<Gesture>,
     selection_request: Option<SelectionRequest>,
+    preview: Option<DragPreview>,
     revision: u64,
     resolved: u64,
     copy_when_ready: bool,
@@ -128,6 +129,8 @@ pub struct Reader {
     translation_copied: bool,
     #[cfg(feature = "ui-test")]
     selection_started: Instant,
+    #[cfg(feature = "ui-test")]
+    selection_sent: Instant,
     started: Instant,
     first_frame: bool,
     settle: Option<Task<()>>,
@@ -231,6 +234,7 @@ impl Reader {
             unavailable: false,
             gesture: None,
             selection_request: None,
+            preview: None,
             revision: 0,
             resolved: 0,
             copy_when_ready: false,
@@ -244,6 +248,8 @@ impl Reader {
             translation_copied: false,
             #[cfg(feature = "ui-test")]
             selection_started: Instant::now(),
+            #[cfg(feature = "ui-test")]
+            selection_sent: Instant::now(),
             started: Instant::now(),
             first_frame: false,
             settle: None,
@@ -421,8 +427,9 @@ impl Reader {
                         "selected={} rects={} selection_ms={}",
                         selection.text.chars().count(),
                         selection.boxes.len(),
-                        self.selection_started.elapsed().as_millis()
+                        self.selection_sent.elapsed().as_millis()
                     );
+                    self.preview = None;
                     self.selection = selection;
                     self.resolved = rev;
                     if std::mem::take(&mut self.translate_when_ready) {
@@ -546,11 +553,36 @@ impl Reader {
             })
             .filter(|k| !self.cache.contains(*k) && !self.failed.contains(k))
             .collect();
+        // Coalesce mouse moves before doing any geometry work. Revisit an
+        // incomplete preview as new pages arrive during a cross-page drag.
+        if self.resolved != self.revision
+            && let Some(SelectionRequest::Drag { anchor, head }) = self.selection_request
+            && self.preview.as_ref().is_none_or(|p| p.characters.is_none())
+        {
+            self.preview = DragPreview::new(anchor, head, |page| {
+                self.cache.get(page, false).map(|frame| &frame.text)
+            });
+        }
+        // Resolve the exact range on release (or explicit copy), keeping
+        // the preview until it arrives. Cache misses use the normal worker.
+        let previewing = self.preview.is_some()
+            && matches!(self.gesture, Some(Gesture::Selecting { .. }))
+            && !self.copy_when_ready;
         let selection = self.selection_request.map(|d| (self.revision, d));
         let bookmarks = self.sidebar && self.directory.needs_bookmarks();
         let locate = v.pending_location();
         let search = self.find.query.clone();
         self.commands.viewport.send_if_modified(|req| {
+            // The planner dispatches a revision only once. If we already sent
+            // it on a cache miss, don't cancel it when its page arrives.
+            let selection = selection.filter(|_| !previewing || req.selection == selection);
+            #[cfg(feature = "ui-test")]
+            if selection.is_some() && req.selection != selection {
+                self.selection_sent = Instant::now();
+                if std::env::var_os("LEXORA_TEST_SELECTION").is_some() {
+                    eprintln!("selection_dispatch={}", self.revision);
+                }
+            }
             if req.missing == missing
                 && req.selection == selection
                 && req.bookmarks == bookmarks

@@ -134,6 +134,41 @@ def smoke():
         ]
 
     trace = run(
+        "drag-preview",
+        FIXTURE,
+        [
+            "down 310 371",
+            "move 364 371", "wait 100",
+            "move 365 371", "wait 100",  # still on the same e
+            "move 398 403", "wait 100",
+            "move 820 403", "wait 100",  # margin
+            "up 820 403", "key ctrl-c", "wait 200",
+        ],
+        options={"LEXORA_TEST_SELECTION": "1", "LEXORA_TEST_CLIPBOARD": "1"},
+    )
+    previews, dispatched, rest = trace.partition("selection_dispatch=")
+    inputs = re.findall(r"selection_input=(\d+)", previews)
+    painted = re.findall(r"selection_paint=(\d+) elapsed_us=\d+", previews)
+    assert len(inputs) == 3 and list(dict.fromkeys(painted)) == inputs, trace
+    assert dispatched and rest.splitlines()[0] == inputs[-1] and dispatched not in rest
+    assert "selected=82 rects=2" in rest and "clipboard_chars=82" in rest
+
+    trace = run(
+        "drag-copy",
+        FIXTURE,
+        [
+            "down 310 371", "move 820 371", "wait 100",
+            "key ctrl-c", "wait 150",  # request exact text while still dragging
+            "move 398 403", "wait 100", "up 398 403", "key ctrl-c", "wait 150",
+            "down 310 371", "move 820 403", "wait 100",
+            "key escape", "up 820 403", "key ctrl-c", "wait 150",
+        ],
+        options={"LEXORA_TEST_SELECTION": "1", "LEXORA_TEST_CLIPBOARD": "1"},
+    )
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["40", "53"], trace
+    assert trace.count("selection_dispatch=") == 2, trace
+
+    trace = run(
         "interaction",
         FIXTURE,
         [

@@ -1,9 +1,17 @@
 //! Value types shared with the UI. All page indices are zero-based internally.
 use std::{ops::Range, sync::Arc};
 
+mod preview;
+pub use preview::DragPreview;
+
 pub const CACHE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_EDGE: u32 = 4096;
 pub const MAX_PAGE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_SELECTION_PAGES: usize = 64;
+/// Width and height of the near-text search window in PDF points.
+pub const DRAG_TOLERANCE: (f32, f32) = (18., 24.);
+/// Both cached ink and PDFium segments land on this virtual page grid.
+pub const HIGHLIGHT_GRID: i32 = 32_768;
 
 /// Bookmarks in document order. Depth zero denotes a top-level entry.
 #[derive(Debug)]
@@ -182,7 +190,17 @@ pub struct TextHitMap {
     pub top_left: (f32, f32),
     pub top_right: (f32, f32),
     pub bottom_left: (f32, f32),
+    pub rotation: Rotation,
+    /// PDFium character ranges in reading order (possibly reordered columns).
+    pub runs: Vec<TextRun>,
+    /// Sorted by PDFium index, even when the rows are reordered.
     pub glyphs: Vec<GlyphBounds>,
+}
+
+pub struct TextRun {
+    pub characters: Range<usize>,
+    /// A style change can split a row without adding a newline.
+    pub starts_row: bool,
 }
 
 pub struct GlyphBounds {
@@ -190,8 +208,10 @@ pub struct GlyphBounds {
     pub index: usize,
     pub cell: GlyphRect,
     pub target: GlyphRect,
+    pub ink: GlyphRect,
 }
 
+#[derive(Clone, Copy)]
 pub struct GlyphRect {
     pub left: f32,
     pub bottom: f32,
@@ -206,14 +226,24 @@ impl GlyphRect {
 }
 
 impl TextHitMap {
-    /// Return the same character for hover, drag and double-click, even when
-    /// the pointer is in a gap or near a short glyph's baseline.
-    pub fn snap(&self, hit: Hit) -> Option<Hit> {
+    pub fn heap_bytes(&self) -> usize {
+        self.glyphs.capacity() * size_of::<GlyphBounds>()
+            + self.runs.capacity() * size_of::<TextRun>()
+    }
+
+    fn pdf_point(&self, hit: Hit) -> (f32, f32) {
         let (x, y) = self.top_left;
         let (rx, ry) = self.top_right;
         let (bx, by) = self.bottom_left;
         let x = x + hit.u as f32 * (rx - x) + hit.v as f32 * (bx - x);
         let y = y + hit.u as f32 * (ry - y) + hit.v as f32 * (by - y);
+        (x, y)
+    }
+
+    /// Return the same character for hover, drag and double-click, even when
+    /// the pointer is in a gap or near a short glyph's baseline.
+    pub fn snap(&self, hit: Hit) -> Option<Hit> {
+        let (x, y) = self.pdf_point(hit);
         // Prefer the cell under the pointer to a neighbour's padding. In a
         // gap, use the closest edge, then the centre for overlapping cells.
         let mut best = (f32::INFINITY, f32::INFINITY);

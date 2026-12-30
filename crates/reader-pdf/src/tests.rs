@@ -1,7 +1,8 @@
 use super::*;
 use reader_core::{
-    Hit,
+    DragPreview, Hit,
     SelectionRequest::{Drag, Word},
+    TextHitMap,
 };
 
 fn hit(page: usize, x: f64, y: f64, scale: f64) -> Hit {
@@ -19,6 +20,32 @@ fn hit(page: usize, x: f64, y: f64, scale: f64) -> Hit {
         v: y / h,
         character: None,
     }
+}
+
+// Check transient cached geometry and character counts against PDFium itself.
+fn check_preview(engine: &Engine<'_>, maps: &[&TextHitMap], anchor: Hit, head: Hit) -> Result<()> {
+    let cached = |page| maps.get(page).copied();
+    let anchor = cached(anchor.spec.page).unwrap().snap(anchor).unwrap();
+    let head = cached(head.spec.page).unwrap().snap(head).unwrap_or(head);
+    let preview = DragPreview::new(anchor, head, cached).unwrap();
+    let exact = engine.select(Drag { anchor, head })?;
+    assert_eq!(preview.characters, Some(exact.text.chars().count()));
+    assert_eq!(preview.boxes.len(), exact.boxes.len(), "{exact:?}");
+    for (a, b) in preview.boxes.iter().zip(&exact.boxes) {
+        assert_eq!(a.page, b.page);
+        for (x, y) in [
+            (a.left, b.left),
+            (a.right, b.right),
+            (a.top, b.top),
+            (a.bottom, b.bottom),
+        ] {
+            assert!(
+                (x - y).abs() <= 1. / HIGHLIGHT_GRID as f64,
+                "{a:?} vs {b:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -44,6 +71,11 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
     assert!(snap(52., 45.).is_none()); // blue square
     let start = snap(45.5, 203.).unwrap(); // just before the first A
     let above = snap(92., 194.).unwrap(); // above the ink of the lowercase e
+    check_preview(&engine, &[&bitmap.text], start, above)?;
+    check_preview(&engine, &[&bitmap.text], above, start)?;
+    check_preview(&engine, &[&bitmap.text], start, hit(0, 560., 203., 1.))?;
+    // The shorter second line must still win in the right margin.
+    check_preview(&engine, &[&bitmap.text], start, hit(0, 434., 227., 1.))?;
     assert_eq!(engine.select(Word(above))?.text, "page");
     assert_eq!(
         engine
@@ -84,6 +116,35 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
     let landscape = engine.render(hit(2, 0., 0., 1.).spec)?;
     assert!(landscape.text.snap(hit(2, 46., 195., 1.)).is_some());
     assert!(landscape.text.snap(hit(2, 460., 195., 1.)).is_none());
+    let maps = [&bitmap.text, &chinese.text, &landscape.text];
+    check_preview(
+        &engine,
+        &maps,
+        hit(1, 50., 178., 1.5),
+        hit(1, 156., 209., 1.5),
+    )?;
+    check_preview(
+        &engine,
+        &maps,
+        hit(2, 46., 195., 1.),
+        hit(2, 112., 195., 1.),
+    )?;
+    let a = hit(0, 110., 227., 1.);
+    let b = hit(1, 50., 178., 1.5);
+    check_preview(&engine, &maps, a, b)?;
+    check_preview(&engine, &maps, b, a)?;
+    // The anchor can leave the cache during auto-scroll. Keep painting the
+    // head without presenting a partial character count as the total.
+    let partial = DragPreview::new(start, han(50., 178.).unwrap(), |page| {
+        (page == 1).then_some(&chinese.text)
+    })
+    .unwrap();
+    assert!(partial.characters.is_none());
+    assert!(partial.boxes.iter().all(|r| r.page == 1));
+    assert!(DragPreview::new(start, above, |_| None).is_none());
+    let mut too_far = above;
+    too_far.spec.page = reader_core::MAX_SELECTION_PAGES;
+    assert!(DragPreview::new(start, too_far, |_| Some(&bitmap.text)).is_none());
     let offset = (45 * 612 + 52) * 4;
     assert_eq!(&bitmap.bgra[offset..offset + 4], &[193, 100, 18, 255]);
     let query = |s: &str, match_case| SearchQuery {
@@ -124,6 +185,7 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
             }
         };
         let anchor = turned.text.snap(pick(45.5, 203.)).unwrap();
+        check_preview(&engine, &[&turned.text], anchor, pick(110., 227.))?;
         assert!(turned.text.snap(pick(560., 203.)).is_none());
         let selected = engine.select(Drag {
             anchor,
@@ -243,6 +305,9 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
             };
             let a = pick(48., 173.);
             let b = pick(213., 205.);
+            let columns = engine.render(a.spec)?;
+            check_preview(&engine, &[&columns.text], a, b)?;
+            check_preview(&engine, &[&columns.text], pick(400., 173.), b)?;
             let left = engine.select(Drag { anchor: a, head: b })?;
             assert!(
                 left.text

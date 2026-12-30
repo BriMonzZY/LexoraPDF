@@ -1,5 +1,5 @@
 use gpui_kit::{RenderImage, Window};
-use reader_core::{CACHE_BYTES, GlyphBounds, PageBitmap, RenderSpec, TextHitMap};
+use reader_core::{CACHE_BYTES, PageBitmap, RenderSpec, TextHitMap};
 use std::{collections::HashMap, sync::Arc};
 
 pub struct Frame {
@@ -63,7 +63,7 @@ impl Cache {
         if spec.bytes() != Some(bitmap.bgra.len()) {
             return;
         }
-        let bytes = bitmap.bgra.len() + bitmap.text.glyphs.capacity() * size_of::<GlyphBounds>();
+        let bytes = bitmap.bgra.len() + bitmap.text.heap_bytes();
         self.remove(key, window);
         // Prefer discarding obsolete resolutions and distant pages before
         // anything visible. A zoom preview lives until its replacement arrives.

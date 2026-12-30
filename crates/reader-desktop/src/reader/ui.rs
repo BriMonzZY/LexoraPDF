@@ -475,11 +475,15 @@ impl Reader {
                 "阅读进度保存失败".into()
             } else if self.copied {
                 "已复制到剪贴板".into()
-            } else if !self.selection.text.is_empty() {
-                format!(
-                    "已选择 {} 个字符    Ctrl + C 复制",
-                    self.selection.text.chars().count()
-                )
+            } else if self.preview.is_some() || !self.selection.text.is_empty() {
+                let count = self.preview.as_ref().map_or_else(
+                    || Some(self.selection.text.chars().count()),
+                    |preview| preview.characters,
+                );
+                match count {
+                    Some(n) => format!("已选择 {n} 个字符    Ctrl + C 复制"),
+                    None => "已选择文字    Ctrl + C 复制".into(),
+                }
             } else if self
                 .cache
                 .get(i, false)

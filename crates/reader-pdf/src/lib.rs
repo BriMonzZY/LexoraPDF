@@ -8,8 +8,8 @@ use anyhow::{Context, Result, ensure};
 use pdfium_render::prelude::*;
 use reader_app::{Document, DocumentEngine, OpenError, SearchQuery, Worker};
 use reader_core::{
-    Bookmark, Destination, Highlight, PageBitmap, PageOffset, PageSize, RenderSpec, Rotation,
-    SearchMatch, Selection, SelectionRequest,
+    Bookmark, Destination, HIGHLIGHT_GRID, Highlight, PageBitmap, PageOffset, PageSize, RenderSpec,
+    Rotation, SearchMatch, Selection, SelectionRequest,
 };
 use std::{fs::File, path::Path};
 
@@ -72,9 +72,8 @@ fn highlights(
     index: usize,
     segments: PdfPageTextSegments<'_>,
 ) -> Result<Vec<Highlight>> {
-    const EDGE: i32 = 32768;
-    let cfg = PdfRenderConfig::new().set_fixed_size(EDGE, EDGE);
-    let fraction = |n: i32| (n as f64 / EDGE as f64).clamp(0., 1.);
+    let cfg = PdfRenderConfig::new().set_fixed_size(HIGHLIGHT_GRID, HIGHLIGHT_GRID);
+    let fraction = |n: i32| (n as f64 / HIGHLIGHT_GRID as f64).clamp(0., 1.);
     let mut boxes = Vec::new();
     for segment in segments.iter() {
         let r = segment.bounds();

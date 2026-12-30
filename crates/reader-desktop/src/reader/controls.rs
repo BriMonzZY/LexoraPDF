@@ -38,6 +38,7 @@ pub(super) enum Action {
 impl Reader {
     pub(super) fn reset_selection(&mut self) {
         self.gesture = None;
+        self.preview = None;
         self.selection = Selection::default();
         self.copied = false;
         self.selection_request = None;
@@ -47,15 +48,33 @@ impl Reader {
     }
 
     fn request_selection(&mut self, request: SelectionRequest) {
-        if self.selection_request != Some(request) {
-            self.selection_request = Some(request);
-            self.revision += 1;
-            self.copy_when_ready = false;
-            self.copied = false;
-            self.dismiss_translation();
-            #[cfg(feature = "ui-test")]
-            {
-                self.selection_started = Instant::now();
+        // Once snapped, the PDF index completely determines the endpoint.
+        // Keep the actual coordinates for PDFium's unsnapped margin fallback.
+        if let (
+            Some(SelectionRequest::Drag { anchor: a, head: b }),
+            SelectionRequest::Drag { anchor, head },
+        ) = (self.selection_request, request)
+            && a == anchor
+            && b.spec.page == head.spec.page
+            && head.character.is_some()
+            && b.character == head.character
+        {
+            return;
+        }
+        if self.selection_request == Some(request) {
+            return;
+        }
+        self.selection_request = Some(request);
+        self.preview = None;
+        self.revision += 1;
+        self.copy_when_ready = false;
+        self.copied = false;
+        self.dismiss_translation();
+        #[cfg(feature = "ui-test")]
+        {
+            self.selection_started = Instant::now();
+            if std::env::var_os("LEXORA_TEST_SELECTION").is_some() {
+                eprintln!("selection_input={}", self.revision);
             }
         }
     }
@@ -398,25 +417,31 @@ impl Reader {
         cx.notify();
     }
 
-    fn move_to(&mut self, point: Point<Pixels>) {
+    fn move_to(&mut self, point: Point<Pixels>) -> bool {
         let (x, y) = (num(point.x) - self.left(), num(point.y) - self.top());
-        let Some(v) = &mut self.view else { return };
+        let Some(v) = &mut self.view else {
+            return false;
+        };
         match self.gesture {
             Some(Gesture::Selecting { anchor, origin }) => {
                 // A small hand tremor while clicking should not select a glyph.
                 if !matches!(self.selection_request, Some(SelectionRequest::Drag { .. }))
                     && num(point.x - origin.x).hypot(num(point.y - origin.y)) < 3.
                 {
-                    return;
+                    return false;
                 }
+                let old_y = v.y;
                 if y < 0. || y > v.height {
                     v.scroll_to(v.x, v.y + (y - y.clamp(0., v.height)).clamp(-48., 48.));
                 }
+                let scrolled = old_y != v.y;
+                let revision = self.revision;
                 if let Some(head) = v.hit(x, y, self.dpi, true) {
                     // Keep PDFium's line-end fallback for drags into a margin.
                     let head = self.text_hit(head).unwrap_or(head);
                     self.request_selection(SelectionRequest::Drag { anchor, head });
                 }
+                return scrolled || revision != self.revision;
             }
             Some(Gesture::Pan(old)) => {
                 if old != point {
@@ -439,6 +464,7 @@ impl Reader {
             }
             None => {}
         }
+        true
     }
 
     pub(super) fn motion(
@@ -450,8 +476,8 @@ impl Reader {
         if self.gesture.is_some() {
             if event.pressed_button.is_none() {
                 self.gesture = None;
-            } else {
-                self.move_to(event.position);
+            } else if !self.move_to(event.position) {
+                return;
             }
             cx.notify();
         }

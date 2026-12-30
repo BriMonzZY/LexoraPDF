@@ -200,10 +200,19 @@ impl Reader {
                 mark(rect, color);
             }
         }
-        for &rect in self.selection.boxes.iter().filter(|r| r.page == page) {
+        let boxes = self
+            .preview
+            .as_ref()
+            .map_or(&self.selection.boxes, |p| &p.boxes);
+        for &rect in boxes.iter().filter(|r| r.page == page) {
             mark(rect, 0x3696ff59);
         }
         if !marks.is_empty() {
+            #[cfg(feature = "ui-test")]
+            let trace = ((self.preview.is_some() || self.resolved == self.revision)
+                && boxes.iter().any(|r| r.page == page)
+                && std::env::var_os("LEXORA_TEST_SELECTION").is_some())
+            .then_some((self.revision, self.selection_started));
             layer = layer.child(
                 gpui_kit::canvas(
                     |_, _, _| (),
@@ -216,6 +225,13 @@ impl Reader {
                                 p((rect.bottom - rect.top) * r.h + 2.),
                             );
                             w.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
+                        }
+                        #[cfg(feature = "ui-test")]
+                        if let Some((revision, started)) = trace {
+                            eprintln!(
+                                "selection_paint={revision} elapsed_us={}",
+                                started.elapsed().as_micros()
+                            );
                         }
                     },
                 )
