@@ -215,6 +215,7 @@ def smoke():
             "wait 200",
             "find id:print",
             "find id:title-bar", "find id:title-icon",
+            "find id:minimize", "find id:maximize", "find id:close",
             "find id:reader-status",
             "screenshot target/welcome.png",
         ],
@@ -224,7 +225,7 @@ def smoke():
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
     replies = (TARGET / "interaction.jsonl").read_text(encoding="utf8").splitlines()
-    reading, selected, *controls, welcome = [
+    reading, selected, *controls, minimize, maximize, close, welcome = [
         r["elements"] for r in map(json.loads, replies) if "elements" in r
     ]
     assert reading[0]["label"] == "第 1 页，共 4 页" and not reading[0]["value"]
@@ -244,6 +245,16 @@ def smoke():
     assert abs(mark["x"] + mark["width"] / 2 - 28) < 1
     assert abs(mark["y"] + mark["height"] / 2 - title["height"] / 2) < 1
     assert title["height"] <= elements[6]["bounds"]["y"]
+    if sys.platform == "win32":
+        right = title["x"] + title["width"]
+        for (button,) in (close, maximize, minimize):
+            bounds = button["bounds"]
+            assert button["visible"] and button["role"] == "button"
+            assert abs(bounds["y"] - title["y"]) < 1
+            assert abs(bounds["width"] - 34) < 1
+            assert abs(bounds["height"] - 32) < 1
+            assert abs(bounds["x"] + bounds["width"] - right) < 1
+            right = bounds["x"]
 
 
 def translation():

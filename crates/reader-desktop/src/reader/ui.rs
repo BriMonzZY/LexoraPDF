@@ -36,6 +36,63 @@ fn title_icon(w: &mut Window, cx: &mut App) -> impl IntoElement {
         .test_support()
 }
 
+#[cfg(windows)]
+fn window_controls(w: &Window, cx: &App) -> impl IntoElement {
+    use gpui_kit::component::{ActiveTheme, IconName};
+
+    let theme = cx.theme();
+    let button = |id: &'static str, label: &'static str, area, glyph: IconName| {
+        let (hover, pressed, ink) = if area == WindowControlArea::Close {
+            (theme.danger, theme.danger_active, theme.danger_foreground)
+        } else {
+            (
+                theme.secondary_hover,
+                theme.secondary_active,
+                theme.secondary_foreground,
+            )
+        };
+        row()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .w(p(34.))
+            .h_full()
+            .justify_center()
+            .hover(move |s| s.bg(hover).text_color(ink))
+            .active(move |s| s.bg(pressed).text_color(ink))
+            // Exclude the title bar's drag target from native button hit tests.
+            .occlude()
+            .window_control_area(area)
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .child(Icon::new(glyph).small())
+            .test_support()
+    };
+    let (id, label, glyph) = if w.is_maximized() {
+        ("restore", "还原", IconName::WindowRestore)
+    } else {
+        ("maximize", "最大化", IconName::WindowMaximize)
+    };
+    row()
+        .id("window-controls")
+        .self_start()
+        .flex_shrink_0()
+        .h(p(32.))
+        .child(button(
+            "minimize",
+            "最小化",
+            WindowControlArea::Min,
+            IconName::WindowMinimize,
+        ))
+        .child(button(id, label, WindowControlArea::Max, glyph))
+        .child(button(
+            "close",
+            "关闭",
+            WindowControlArea::Close,
+            IconName::WindowClose,
+        ))
+        .test_support()
+}
+
 pub(super) fn button(
     id: &'static str,
     title: &'static str,
@@ -635,6 +692,8 @@ impl Render for Reader {
                     .text_color(colors.muted)
                     .when_some(self.document_name(), |d, name| d.child(name)),
             );
+        #[cfg(windows)]
+        let title = title.window_controls(false).child(window_controls(w, cx));
         // Scrolling can move text under a stationary pointer. Also restore
         // the cursor if the document closes during a pan.
         let cursor = self.paper_cursor(w.mouse_position());
