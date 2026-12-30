@@ -14,6 +14,8 @@ use std::{
 };
 
 const HISTORY_DB: &str = "history.sqlite3";
+// NULL already means fit width. Reserve a value outside the valid scale range.
+const FIT_HEIGHT: f64 = -1.;
 // The uninstaller leaves this empty marker only when a legacy database exists.
 const SKIP_LEGACY_IMPORT: &str = ".skip-legacy-import";
 
@@ -181,9 +183,11 @@ impl Store {
                     let page = row.get::<_, i64>(0)? as usize;
                     let center_x = row.get(1)?;
                     let top = row.get(2)?;
-                    let zoom = row
-                        .get::<_, Option<f64>>(3)?
-                        .map_or(Zoom::Width, Zoom::Scale);
+                    let zoom = match row.get::<_, Option<f64>>(3)? {
+                        None => Zoom::Width,
+                        Some(FIT_HEIGHT) => Zoom::Height,
+                        Some(factor) => Zoom::Scale(factor),
+                    };
                     let turns: Vec<u8> = row.get(4)?;
                     let rotations: Option<Vec<_>> =
                         turns.into_iter().map(Rotation::from_quarters).collect();
@@ -368,12 +372,12 @@ impl HistoryStore for Store {
         } else {
             None
         };
-        // NULL zoom means fit to the current window. One byte per page
-        // stores only user turns, never the /Rotate embedded in the PDF.
         let zoom = match progress.zoom {
             Zoom::Width => None,
+            Zoom::Height => Some(FIT_HEIGHT),
             Zoom::Scale(factor) => Some(factor),
         };
+        // One byte per page stores only user turns, never the /Rotate embedded in the PDF.
         let turns: Vec<_> = progress.rotations.iter().map(|&r| r as u8).collect();
         // Publish the digest and its first position together.
         let tx = self.0.transaction()?;
@@ -747,6 +751,18 @@ mod tests {
             store.record("甲.pdf".into(), known(hash), 4)?.progress,
             Some(position(Zoom::Width))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn fit_height_round_trips_alongside_width_and_fixed_zoom() -> Result<()> {
+        let mut store = Store::init(Connection::open_in_memory()?)?;
+        let hash = [5; 32];
+        let doc = store.record("a.pdf".into(), known(hash), 4)?;
+        for zoom in [Zoom::Height, Zoom::Width, Zoom::Scale(1.2)] {
+            store.save(doc.id, position(zoom), None)?;
+            assert_eq!(Store::load(&store.0, &hash, 4)?, Some(position(zoom)));
+        }
         Ok(())
     }
 

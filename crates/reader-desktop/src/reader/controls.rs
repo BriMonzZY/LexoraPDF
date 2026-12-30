@@ -31,9 +31,11 @@ pub(super) enum Action {
     DismissTranslation,
     Previous,
     Next,
-    Zoom(f64),
+    ZoomIn,
+    ZoomOut,
     Actual,
-    Fit,
+    FitWidth,
+    FitHeight,
     Submit,
 }
 
@@ -98,6 +100,10 @@ impl Reader {
         .detach();
     }
 
+    pub(super) fn selection_pending(&self) -> bool {
+        self.selection_request.is_some() && self.resolved != self.revision
+    }
+
     // GPUI dispatches its Copy action before raw key events. Keep both kinds
     // of selection on the reader's clipboard path and leave inputs alone.
     pub(super) fn copy_selection(
@@ -114,6 +120,16 @@ impl Reader {
     }
 
     pub(super) fn command(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.command_at(action, None, w, cx);
+    }
+
+    pub(super) fn command_at(
+        &mut self,
+        action: Action,
+        anchor: Option<(f64, f64)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use self::Action::*;
         w.focus(&self.focus, cx);
         if !matches!(action, History) {
@@ -142,9 +158,8 @@ impl Reader {
             Submit => self.unlock(w, cx),
             Sidebar => self.sidebar = !self.sidebar,
             Copy => {
-                // Ctrl+C can arrive before PDFium returns the final mouse-up range.
-                self.copy_when_ready =
-                    self.selection_request.is_some() && self.resolved != self.revision;
+                // Copy can arrive before PDFium returns the final mouse-up range.
+                self.copy_when_ready = self.selection_pending();
                 let translated = base::TextSelection::selected_text(w, cx);
                 let text = if translated.is_empty() {
                     &self.selection.text
@@ -168,7 +183,7 @@ impl Reader {
             DismissTranslation => self.dismiss_translation(),
             _ => {
                 if let Some(v) = &mut self.view {
-                    let (x, y) = (v.width * 0.5, v.height * 0.5);
+                    let (x, y) = anchor.unwrap_or((v.width * 0.5, v.height * 0.5));
                     match action {
                         Previous => v.jump(v.current().saturating_sub(1)),
                         Next => v.jump(v.current() + 1),
@@ -183,9 +198,11 @@ impl Reader {
                                 v.current() + 1
                             );
                         }
-                        Zoom(f) => v.zoom_by(f, x, y),
-                        Actual => v.zoom_at(reader_view_logic::Zoom::Scale(1.), x, y),
-                        Fit => v.zoom_at(reader_view_logic::Zoom::Width, x, y),
+                        ZoomIn => v.zoom_by(1.2, x, y),
+                        ZoomOut => v.zoom_by(1. / 1.2, x, y),
+                        Actual => v.zoom_at(Zoom::Scale(1.), x, y),
+                        FitWidth => v.zoom_at(Zoom::Width, x, y),
+                        FitHeight => v.zoom_at(Zoom::Height, x, y),
                         _ => {}
                     }
                 }
@@ -288,10 +305,10 @@ impl Reader {
             match key {
                 "o" => Open,
                 "w" => Close,
-                "+" | "=" | "add" => Zoom(1.2),
-                "-" | "subtract" => Zoom(1. / 1.2),
+                "+" | "=" | "add" => ZoomIn,
+                "-" | "subtract" => ZoomOut,
                 "0" => Actual,
-                "2" => Fit,
+                "2" => FitWidth,
                 "g" if self.view.is_some() => {
                     self.page_input.update(cx, |input, cx| {
                         input.focus(w, cx);
@@ -347,7 +364,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn scroll_target(&self, v: &Layout, x: f64, y: f64) -> Option<ScrollTarget> {
+    pub(super) fn scroll_target(&self, v: &Layout, x: f64, y: f64) -> Option<ScrollTarget> {
         if self.sidebar && x < 0. {
             (y >= HEADER && x >= -BAR_HIT).then_some(ScrollTarget::Directory)
         } else if x >= v.width - BAR_HIT && v.max_y() > 0. {

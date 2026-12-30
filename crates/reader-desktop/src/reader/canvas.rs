@@ -1,4 +1,6 @@
 use super::*;
+use controls::Action;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 
 const SELECTION_FILL: u32 = 0x3696ff59;
 const SELECTION_OUTLINE: u32 = 0x0000005f;
@@ -166,10 +168,10 @@ impl Reader {
             .bg(rgb(0xffffff))
             .shadow_md()
             .overflow_hidden();
-        // Fit-to-width changes the raster size on every divider move. Keep the
+        // Fit modes change the raster size during resizing. Keep the
         // page visible until its replacement arrives, but never hit-test a preview.
         let failed = self.failed.iter().any(|k| k.page == page && !k.thumbnail);
-        let frame = if v.zoom == Zoom::Width && !failed {
+        let frame = if matches!(v.zoom, Zoom::Width | Zoom::Height) && !failed {
             self.cache
                 .get(page, false)
                 .filter(|f| f.spec.rotation == v.rotation(page))
@@ -272,6 +274,64 @@ impl Reader {
         layer
     }
 
+    fn pages(&self, v: &Layout, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let reader = cx.weak_entity();
+        div()
+            .absolute()
+            .inset_0()
+            .children(v.visible().map(|i| self.page(v, i)))
+            .context_menu(move |menu, w, cx| {
+                let Some(entity) = reader.upgrade() else {
+                    return menu;
+                };
+                let s = entity.read(cx);
+                let Some(v) = &s.view else { return menu };
+                let pos = w.mouse_position();
+                let x = num(pos.x) - s.left();
+                let y = num(pos.y) - s.top();
+                if w.modifiers().control
+                    || s.gesture.is_some()
+                    || s.scroll_target(v, x, y).is_some()
+                {
+                    return menu;
+                }
+                let Some(hit) = v.hit(x, y, s.dpi, false) else {
+                    return menu;
+                };
+                let page = hit.spec.page;
+                let item = |label: &'static str, action| {
+                    let reader = reader.clone();
+                    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        let _ =
+                            reader.update(cx, |s, cx| s.command_at(action, Some((x, y)), w, cx));
+                    })
+                };
+                menu.accessibility_label("PDF 页面菜单")
+                    .min_w(p(166.))
+                    .when(
+                        !s.selection.text.is_empty() || s.selection_pending(),
+                        |menu| {
+                            menu.item(item("复制", Action::Copy).icon(icon("copy", 16.)))
+                                .separator()
+                        },
+                    )
+                    .item(
+                        item("放大", Action::ZoomIn)
+                            .icon(icon("plus", 16.))
+                            .disabled(!v.can_zoom_in(page)),
+                    )
+                    .item(
+                        item("缩小", Action::ZoomOut)
+                            .icon(icon("minus", 16.))
+                            .disabled(!v.can_zoom_out(page)),
+                    )
+                    .separator()
+                    .item(item("适应页面高度", Action::FitHeight).checked(v.zoom == Zoom::Height))
+                    .item(item("适应页面宽度", Action::FitWidth).checked(v.zoom == Zoom::Width))
+            })
+            .occlude(true)
+    }
+
     pub(super) fn canvas(
         &self,
         v: &Layout,
@@ -302,7 +362,7 @@ impl Reader {
                     cx.notify();
                 }
             }))
-            .children(v.visible().map(|i| self.page(v, i)))
+            .child(self.pages(v, cx))
             .children(self.scrollbar(v, ScrollTarget::Horizontal, &colors))
             .children(self.scrollbar(v, ScrollTarget::Vertical, &colors))
             .children(self.translation_overlay(v, w, cx));

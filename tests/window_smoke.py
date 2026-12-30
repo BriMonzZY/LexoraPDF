@@ -92,6 +92,7 @@ def run(name, doc, commands, *, user_dir=None, expect_pdf=True, options=None):
 
 
 def smoke():
+    page_menu()
     trace = run(
         "pointer",
         FIXTURE,
@@ -257,6 +258,59 @@ def smoke():
             right = bounds["x"]
 
 
+def page_menu():
+    menu = "find role:menu"
+    open_menu = "click 580 365 right"
+    items = "find role:menuitem"
+    trace = run(
+        "page-menu",
+        FIXTURE,
+        [
+            "click 90 220 right", menu,  # thumbnail
+            "click 220 320 right", menu,  # canvas beside the paper
+            "click 600 65 right", menu,  # toolbar
+            open_menu, items, "key escape",
+            "drag 310 371 to 398 403 duration=220", "wait 200",
+            "click 310 371 right", menu, "key escape", menu,
+            "click 1050 740 right", menu,  # near the bottom right corner
+            "click 540 440", menu,
+            open_menu, items, "screenshot target/page-menu.png",
+            "click label:放大", "wait 650", "find id:reader-status",
+            open_menu, "click label:复制", menu, "find id:reader-status",
+            "key escape", open_menu, items, "key escape",
+            open_menu, "click label:缩小", "wait 650",
+            open_menu, "click label:适应页面高度", "wait 300",
+            open_menu, "find label:适应页面高度", "key escape",
+            "scroll 600 400 0 -200", "click 600 560 right", menu,  # page gap
+            "click 600 650 right", "click label:适应页面高度", "wait 300",
+            "find id:reader-status",  # the second page was only partially visible
+            open_menu, "click label:适应页面宽度", "wait 300",
+            open_menu, "find label:适应页面宽度", "key escape",
+        ],
+        options={"LEXORA_TEST_CLIPBOARD": "1"},
+    )
+    replies = (TARGET / "page-menu.jsonl").read_text(encoding="utf8").splitlines()
+    (
+        thumbnail, margin, toolbar, plain, opened, escaped, corner, dismissed,
+        selection_items, selected, closed, copied, cleared, height, gap, second, width,
+    ) = [
+        r["elements"] for r in map(json.loads, replies) if "elements" in r
+    ]
+    assert not any((thumbnail, margin, toolbar, escaped, dismissed, closed, gap))
+    assert len(opened) == len(corner) == 1
+    edge = corner[0]["bounds"]
+    assert edge["x"] + edge["width"] <= 1140 and edge["y"] + edge["height"] <= 800
+    zoom_items = ["放大", "缩小", "适应页面高度", "适应页面宽度"]
+    assert [item["label"] for item in plain] == [item["label"] for item in cleared] == zoom_items
+    assert [item["label"] for item in selection_items] == ["复制", *zoom_items]
+    assert selected[0]["value"] == "已选择 53 个字符"
+    assert copied[0]["value"] == "已复制到剪贴板"
+    assert re.findall(r"clipboard_chars=(\d+)", trace) == ["53"]
+    assert "zoom=Scale(1.2)" in trace and "zoom=Scale(1.0)" in trace
+    assert height[0]["checked"] and width[0]["checked"]
+    assert second[0]["label"] == "第 2 页，共 4 页"
+
+
 def translation():
     from chat_fixture import MODEL, TOKEN, assert_request, local_chat
 
@@ -324,6 +378,8 @@ def translation():
             # Select the first four characters, then drag backwards across
             # the newline from after 每行文字 to after 一.
             "drag 485 489 to 548 489", "key ctrl-c",
+            # Copy from the PDF menu while the translation has its own selection.
+            "click 320 371 right", "click label:复制",
             "drag 548 513 to 500 489", "key ctrl-c",
             "click id:copy-translation",
             "find id:copy-translation",
@@ -359,7 +415,7 @@ def translation():
         trace.count("translation_request=") == trace.count("translation_cache_hit") == 1
     )
     assert re.findall(r"clipboard_chars=(\d+)", trace) == [
-        "82", "4", "21", "32", "82", "82"
+        "82", "4", "82", "21", "32", "82", "82"
     ]
 
     trace, found = scenario(

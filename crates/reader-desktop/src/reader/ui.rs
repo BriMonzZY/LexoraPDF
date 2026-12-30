@@ -129,10 +129,11 @@ pub(super) fn button(
         Action::DismissTranslation => "关闭译文  ·  Esc",
         Action::Previous => "上一页  ·  Page Up",
         Action::Next => "下一页  ·  Page Down",
-        Action::Zoom(f) if f > 1. => "放大  ·  Ctrl + 加号",
-        Action::Zoom(_) => "缩小  ·  Ctrl + 减号",
+        Action::ZoomIn => "放大  ·  Ctrl + 加号",
+        Action::ZoomOut => "缩小  ·  Ctrl + 减号",
         Action::Actual => "恢复 100%  ·  Ctrl + 0",
-        Action::Fit => "适合宽度  ·  Ctrl + 2",
+        Action::FitWidth => "适合宽度  ·  Ctrl + 2",
+        Action::FitHeight => "适应页面高度",
         Action::Submit => "确认密码  ·  Enter",
     };
     button_face(
@@ -400,8 +401,8 @@ impl Reader {
                 "minus",
                 "",
                 "minus",
-                Action::Zoom(1. / 1.2),
-                v.scale(page) > 0.201,
+                Action::ZoomOut,
+                v.can_zoom_out(page),
                 cx,
             ))
             .child(
@@ -421,8 +422,8 @@ impl Reader {
                 "plus",
                 "",
                 "plus",
-                Action::Zoom(1.2),
-                v.scale(page) < 5.999,
+                Action::ZoomIn,
+                v.can_zoom_in(page),
                 cx,
             ))
             .child(
@@ -430,7 +431,7 @@ impl Reader {
                     "fit",
                     if wide { "适合宽度" } else { "" },
                     "maximize",
-                    Action::Fit,
+                    Action::FitWidth,
                     true,
                     cx,
                 )

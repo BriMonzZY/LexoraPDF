@@ -88,11 +88,18 @@ impl Layout {
         let mut y = GAP;
         for (&size, &rotation) in self.sizes.iter().zip(self.rotations.iter()) {
             let size = rotation.size(size);
-            let w = match self.zoom {
-                Zoom::Width => (self.width - 2. * MARGIN).max(1.),
-                Zoom::Scale(factor) => (size.w * PX_PER_PT * factor).max(1.),
+            let from_width = |w: f64| {
+                let w = w.max(1.);
+                (w, (size.h * w / size.w).max(1.))
             };
-            let h = (size.h * w / size.w).max(1.);
+            let (w, h) = match self.zoom {
+                Zoom::Width => from_width(self.width - 2. * MARGIN),
+                Zoom::Scale(factor) => from_width(size.w * PX_PER_PT * factor),
+                Zoom::Height => {
+                    let h = (self.height - 2. * GAP).max(1.);
+                    ((size.w * h / size.h).max(1.), h)
+                }
+            };
             self.content_w = self.content_w.max(w + 2. * MARGIN);
             self.rects.push(Rect { x: 0., y, w, h });
             y += h + GAP;
@@ -133,6 +140,14 @@ impl Layout {
     }
     pub fn scale(&self, page: usize) -> f64 {
         self.rects[page].w / self.size(page).w / PX_PER_PT
+    }
+
+    pub fn can_zoom_in(&self, page: usize) -> bool {
+        self.scale(page) < 5.999
+    }
+
+    pub fn can_zoom_out(&self, page: usize) -> bool {
+        self.scale(page) > 0.201
     }
 
     pub fn rect(&self, page: usize) -> Rect {
@@ -381,6 +396,18 @@ impl Layout {
 
     pub fn zoom_at(&mut self, zoom: Zoom, x: f64, y: f64) {
         let zoom = match zoom {
+            Zoom::Height => {
+                // Show the entire targeted page vertically, even if the user
+                // scrolled between pages while already fitting to height.
+                let page = self.page_at(y);
+                if self.zoom != zoom {
+                    self.zoom = zoom;
+                    self.layout();
+                }
+                self.x = self.max_x() / 2.;
+                self.jump(page);
+                return;
+            }
             Zoom::Width => Zoom::Width,
             Zoom::Scale(f) => Zoom::Scale(f.clamp(0.2, 6.0)),
         };
@@ -592,6 +619,37 @@ mod tests {
         assert!((a.u - b.u).abs() < 1e-9 && (a.v - b.v).abs() < 1e-9);
         assert_eq!(b.spec.w, 1530);
         assert_eq!(a.spec.page, b.spec.page);
+    }
+
+    #[test]
+    fn fit_height_aligns_the_clicked_page_and_tracks_viewport_and_rotation() {
+        let mut v = Layout::new(3, &[A, B, A], 640., 510.);
+        v.scroll_to(0., v.rect(1).y - 320.);
+        assert_eq!(v.current(), 0);
+        v.zoom_at(Zoom::Height, 210., 380.);
+        assert_eq!(v.current(), 1);
+        assert_eq!(v.visible(), 1..2);
+        assert_eq!(v.rect(1).y, GAP);
+        assert_eq!(v.rect(1).h, v.height - 2. * GAP);
+        assert!((v.rect(1).w / v.rect(1).h - B.w / B.h).abs() < 1e-9);
+        assert!((v.rect(1).x + v.rect(1).w / 2. - v.width / 2.).abs() < 1e-9);
+
+        v.resize(820., 650.);
+        v.rotate(true, false);
+        assert_eq!(v.rect(1).y, GAP);
+        assert_eq!(v.rect(1).h, v.height - 2. * GAP);
+        assert!((v.rect(1).w / v.rect(1).h - B.h / B.w).abs() < 1e-9);
+        v.scroll_to(v.x, v.y + 290.);
+        v.zoom_at(Zoom::Height, 410., 500.);
+        assert_eq!(v.visible(), 2..3);
+        assert_eq!(v.rect(2).y, GAP);
+
+        let mut restored = Layout::new(3, &[A], 720., 540.);
+        assert!(restored.restore(v.progress()));
+        restored.measure(1, &[B]);
+        assert_eq!(restored.zoom, Zoom::Height);
+        assert_eq!(restored.rect(2).y, GAP);
+        assert_eq!(restored.rect(2).h, 540. - 2. * GAP);
     }
 
     #[test]

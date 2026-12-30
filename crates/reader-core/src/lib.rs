@@ -110,6 +110,7 @@ impl Rotation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Zoom {
     Width,
+    Height,
     Scale(f64),
 }
 
@@ -131,7 +132,7 @@ impl ReadingProgress {
             && self.center_x.is_finite()
             && self.top.is_finite()
             && match self.zoom {
-                Zoom::Width => true,
+                Zoom::Width | Zoom::Height => true,
                 Zoom::Scale(factor) => (0.2..=6.).contains(&factor),
             }
     }
