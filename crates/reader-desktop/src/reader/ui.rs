@@ -113,6 +113,7 @@ pub(super) fn button(
         Action::Find => "搜索文档  ·  Ctrl + F",
         Action::CloseFind => "关闭搜索  ·  Esc",
         Action::MatchCase => "区分大小写",
+        Action::WholeWord => "整词匹配",
         Action::FindStep { backwards: true } => "上一个结果  ·  Shift + Enter",
         Action::FindStep { backwards: false } => "下一个结果  ·  Enter",
         Action::Rotate {
@@ -145,6 +146,10 @@ pub(super) fn button(
         &colors,
     )
     .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+    .when(
+        matches!(action, Action::MatchCase | Action::WholeWord),
+        |d| d.role(Role::Button).aria_label(tip),
+    )
     .when(enabled, |d| {
         d.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
             let action = match action {
@@ -447,6 +452,16 @@ impl Reader {
         let colors = palette(cx);
         let found = !self.find.matches.is_empty();
         let pages = self.view.as_ref().map_or(0, Layout::count);
+        let toggle = |id, glyph, action, selected: bool| {
+            button(id, "", glyph, action, true, cx)
+                .aria_toggled(selected.into())
+                .when(selected, |d| {
+                    d.bg(colors.selected)
+                        .border_color(colors.accent)
+                        .text_color(colors.accent)
+                })
+                .test_support()
+        };
         row()
             .w_full()
             .h(p(FIND_HEIGHT))
@@ -461,16 +476,18 @@ impl Reader {
                     .prefix(icon("search", 16.))
                     .cleanable(true),
             )
-            .child(
-                button("case", "", "case-sensitive", Action::MatchCase, true, cx).when(
-                    self.find.match_case,
-                    |d| {
-                        d.bg(colors.selected)
-                            .border_color(colors.accent)
-                            .text_color(colors.accent)
-                    },
-                ),
-            )
+            .child(toggle(
+                "case",
+                "case-sensitive",
+                Action::MatchCase,
+                self.find.match_case,
+            ))
+            .child(toggle(
+                "whole-word",
+                "whole-word",
+                Action::WholeWord,
+                self.find.whole_word,
+            ))
             .child(
                 div()
                     .min_w(p(86.))

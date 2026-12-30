@@ -1192,7 +1192,7 @@ def search():
             "screenshot target/search-last.png",
             "key f3",
             "wait 250",
-            "click 893 101",
+            "click id:case",
             "wait 400",
             "screenshot target/search-case.png",
             "resize 650 430",
@@ -1228,6 +1228,34 @@ def search():
         ("1", "1"),
     ]
     assert "search_closed" in trace
+
+    trace = run(
+        "search-whole-word",
+        BOOKMARKS,
+        [
+            "key ctrl-f", "wait 150",
+            "type read", "wait 400",
+            "key shift-enter", "wait 200",
+            "click id:whole-word", "wait 400",
+            "key enter", "wait 200",
+            "screenshot target/search-whole-word.png",
+            "resize 650 430", "wait 350",
+            "click id:case", "wait 400",
+            "screenshot target/search-both-narrow.png",
+            "click label:整词匹配", "wait 400",
+        ],
+    )
+    assert re.findall(r"search_done=(\d+) pages=4 errors=0 case=(\w+) whole_word=(\w+)", trace) == [
+        ("5", "false", "false"),
+        ("2", "false", "true"),
+        ("1", "true", "true"),
+        ("3", "true", "false"),
+    ]
+    assert re.findall(r"search_result=(\d+) page=(\d+)", trace) == [
+        ("1", "1"), ("5", "2"),
+        ("1", "1"), ("2", "1"),
+        ("1", "1"), ("1", "1"),
+    ]
 
     trace = run(
         "turns",

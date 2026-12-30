@@ -21,6 +21,7 @@ pub(super) enum Action {
     Find,
     CloseFind,
     MatchCase,
+    WholeWord,
     FindStep { backwards: bool },
     Rotate { clockwise: bool, all: bool },
     Close,
@@ -143,8 +144,13 @@ impl Reader {
             TranslationSettings => self.open_settings(settings::Page::Translation, false, w, cx),
             Find => self.find.show(w, cx),
             CloseFind => self.find.close(w, cx),
-            MatchCase => {
-                self.find.match_case = !self.find.match_case;
+            MatchCase | WholeWord => {
+                let option = if matches!(action, MatchCase) {
+                    &mut self.find.match_case
+                } else {
+                    &mut self.find.whole_word
+                };
+                *option = !*option;
                 self.find.start(w, cx);
                 self.find.input.update(cx, |input, cx| input.focus(w, cx));
             }

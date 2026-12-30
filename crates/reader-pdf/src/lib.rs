@@ -191,7 +191,9 @@ impl DocumentEngine for Engine<'_> {
         let page = self.doc()?.pages().get(index as i32)?;
         let text = page.text()?;
         if !text.is_empty() {
-            let options = PdfSearchOptions::new().match_case(query.match_case);
+            let options = PdfSearchOptions::new()
+                .match_case(query.match_case)
+                .match_whole_word(query.whole_word);
             let search = text.search(&query.text, &options)?;
             while matches.len() < limit {
                 let Some(segments) = search.find_next() else {

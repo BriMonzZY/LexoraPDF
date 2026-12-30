@@ -152,12 +152,24 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         id: 1,
         text: s.into(),
         match_case,
+        whole_word: false,
     };
     let hits = engine.search(0, &query("A PAGE IS", false), 20)?;
     assert_eq!(hits.len(), 1);
     let word = hits[0].boxes[0];
     assert!((word.left * 612. - 49.).abs() < 2. && (word.top * 792. - 197.).abs() < 3.);
     assert!(engine.search(0, &query("A PAGE IS", true), 20)?.is_empty());
+    // The first page contains “Reading”, “read.”, “Read” and “reader”.
+    let mut read = query("read", false);
+    assert_eq!(engine.search(0, &read, 20)?.len(), 4);
+    read.whole_word = true;
+    assert_eq!(engine.search(0, &read, 20)?.len(), 2);
+    read.match_case = true;
+    assert_eq!(engine.search(0, &read, 20)?.len(), 1);
+    let mut suffix = query("age", false);
+    assert_eq!(engine.search(0, &suffix, 20)?.len(), 2);
+    suffix.whole_word = true;
+    assert!(engine.search(0, &suffix, 20)?.is_empty());
     assert_eq!(engine.search(1, &query("阅读", false), 20)?.len(), 2);
     assert_eq!(engine.search(1, &query("阅读", false), 1)?.len(), 1);
     assert!(engine.search(3, &query("page", false), 20)?.is_empty());

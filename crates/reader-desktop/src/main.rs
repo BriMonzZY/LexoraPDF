@@ -20,6 +20,7 @@ assets::icon_assets!(
         Trash,
         RotateCcw,
         CaseSensitive,
+        WholeWord,
         Languages,
         ResizeCorner,
         SlidersHorizontal,

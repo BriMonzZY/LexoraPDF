@@ -7,6 +7,7 @@ pub(super) struct Panel {
     pub input: Entity<InputState>,
     pub visible: bool,
     pub match_case: bool,
+    pub whole_word: bool,
     pub query: Option<SearchQuery>,
     pub matches: Vec<SearchMatch>,
     pub active: usize,
@@ -39,6 +40,7 @@ impl Panel {
             input,
             visible: false,
             match_case: false,
+            whole_word: false,
             query: None,
             matches: Vec::new(),
             active: 0,
@@ -91,6 +93,7 @@ impl Panel {
             id: self.revision,
             text: text.into(),
             match_case: self.match_case,
+            whole_word: self.whole_word,
         };
         let timer = cx.background_executor().timer(Duration::from_millis(140));
         self.debounce = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -130,11 +133,12 @@ impl Panel {
         #[cfg(feature = "ui-test")]
         if done {
             eprintln!(
-                "search_done={} pages={} errors={} case={}",
+                "search_done={} pages={} errors={} case={} whole_word={}",
                 self.matches.len(),
                 self.scanned,
                 self.errors,
-                self.match_case
+                self.match_case,
+                self.whole_word
             );
         }
         // Coalesce progress redraws, but paint visible hits as soon as they arrive.

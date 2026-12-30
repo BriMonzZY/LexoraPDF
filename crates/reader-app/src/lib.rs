@@ -36,6 +36,7 @@ pub struct SearchQuery {
     pub id: u64,
     pub text: Arc<str>,
     pub match_case: bool,
+    pub whole_word: bool,
 }
 
 #[derive(Debug)]
@@ -397,6 +398,7 @@ mod tests {
                 id: 1,
                 text: "a".into(),
                 match_case: false,
+                whole_word: false,
             }),
             ..Intent::default()
         };
@@ -409,8 +411,12 @@ mod tests {
             .push(RenderSpec::fit(1, 90., 120., 200_000, false).0);
         assert!(matches!(p.next(&request), Some(Job::Render(_))));
         assert!(matches!(p.next(&request), Some(Job::Search(_, 1, _))));
-        request.search.as_mut().unwrap().id = 2;
-        assert!(matches!(p.next(&request), Some(Job::Search(q, 0, _)) if q.id == 2));
+        let query = request.search.as_mut().unwrap();
+        query.id = 2;
+        query.whole_word = true;
+        assert!(
+            matches!(p.next(&request), Some(Job::Search(q, 0, _)) if q.id == 2 && q.whole_word)
+        );
         p.matches = MATCH_LIMIT;
         assert!(p.next(&request).is_none());
         request.search = None;
