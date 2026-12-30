@@ -44,9 +44,9 @@ def labels(hwnd):
             $remember = $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
             'remember-key ' + $remember.Current.ToggleState.ToString()
         }
-        if ($node.Current.Name -eq '保存并开启') {
+        if ($node.Current.Name -in @('划词翻译', '保存并开启')) {
             $rect = $node.Current.BoundingRectangle
-            'save-center ' + [int]($rect.X + $rect.Width / 2) + ' ' + [int]($rect.Y + $rect.Height / 2)
+            $node.Current.Name + '-center ' + [int]($rect.X + $rect.Width / 2) + ' ' + [int]($rect.Y + $rect.Height / 2)
         }
     }
     """
@@ -90,12 +90,13 @@ def check(profile, live):
             send(c.WM_MOUSEMOVE, 700, 403, c.MK_LBUTTON)
             send(c.WM_LBUTTONUP, 700, 403)
 
-        def toggle():
-            # The toolbar is left-aligned, while the PDF is centered.
-            x = 430 - offset
-            send(c.WM_MOUSEMOVE, x, 58)
-            send(c.WM_LBUTTONDOWN, x, 58, c.MK_LBUTTON)
-            send(c.WM_LBUTTONUP, x, 58)
+        def click_button(nodes, name):
+            center = next(line for line in nodes if line.startswith(name + "-center "))
+            x, y = win32gui.ScreenToClient(hwnd, tuple(map(int, center.split()[1:])))
+            x, y = x / scale - offset, y / scale
+            send(c.WM_MOUSEMOVE, x, y)
+            send(c.WM_LBUTTONDOWN, x, y, c.MK_LBUTTON)
+            send(c.WM_LBUTTONUP, x, y)
 
         labels(hwnd)  # activate the window's accessibility adapter
         select_text()
@@ -103,7 +104,7 @@ def check(profile, live):
         selected = labels(hwnd).splitlines()
         assert "划词翻译" in selected and "Off" in selected, ascii(selected)
         assert "AI 翻译" not in selected
-        toggle()
+        click_button(selected, "划词翻译")
         time.sleep(0.35)
         for _ in range(4):
             dialog = labels(hwnd).splitlines()
@@ -134,13 +135,7 @@ def check(profile, live):
         time.sleep(0.3)
         status = labels(hwnd)
         assert key not in status and "已输入" in status and "remember-key Off" in status
-        # Follow the actual button bounds even if the settings dialog changes height.
-        center = next(line for line in status.splitlines() if line.startswith("save-center "))
-        x, y = win32gui.ScreenToClient(hwnd, tuple(map(int, center.split()[1:])))
-        x, y = x / scale - offset, y / scale
-        send(c.WM_MOUSEMOVE, x, y)
-        send(c.WM_LBUTTONDOWN, x, y, c.MK_LBUTTON)
-        send(c.WM_LBUTTONUP, x, y)
+        click_button(status.splitlines(), "保存并开启")
         time.sleep(0.5)
         enabled = labels(hwnd).splitlines()
         assert "On" in enabled and "AI 翻译" not in enabled and "保存并开启" not in enabled
@@ -162,7 +157,7 @@ def check(profile, live):
             assert chinese and "模拟译文" not in translated
             print("Live DeepSeek selection OK, UI observed in", round(time.monotonic() - start, 2),
                   "s, Chinese characters:", sum(map(len, chinese)))
-        toggle()
+        click_button(enabled, "划词翻译")
         time.sleep(0.2)
         dismissed = labels(hwnd).splitlines()
         assert "Off" in dismissed and "AI 翻译" not in dismissed

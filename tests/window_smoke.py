@@ -168,7 +168,7 @@ def smoke():
             "wait 220",
             "click 1031 58",
             "wait 250",
-            "click 112 58",
+            "click 69 58",  # toggle the sidebar
             "resize 750 560",
             "wait 400",
             "screenshot target/narrow.png",

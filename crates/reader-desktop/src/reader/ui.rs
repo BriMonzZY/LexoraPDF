@@ -1,9 +1,10 @@
 use super::*;
 use controls::Action;
-use gpui_kit::component::{Side, switch::Switch, tooltip::Tooltip};
+use gpui_kit::component::tooltip::Tooltip;
 
 const MARK: &[u8] = include_bytes!("../../../../resources/LexoraPDF.svg");
 const WELCOME: &[u8] = include_bytes!("../../../../resources/welcome.svg");
+const TRANSLATE_ON: u32 = 0x0b4b96;
 
 fn art(bytes: &[u8]) -> Img {
     img(Arc::new(Image::from_bytes(
@@ -51,8 +52,33 @@ pub(super) fn button(
         Action::Fit => "适合宽度  ·  Ctrl + 2",
         Action::Submit => "确认密码  ·  Enter",
     };
-    row()
-        .id(id)
+    button_face(div().id(id), title, glyph, accent.then_some(BLUE), enabled)
+        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+        .when(enabled, |d| {
+            d.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                let action = match action {
+                    Action::Rotate { clockwise, .. } => Action::Rotate {
+                        clockwise,
+                        all: e.modifiers().shift,
+                    },
+                    other => other,
+                };
+                s.command(action, w, cx)
+            }))
+        })
+}
+
+fn button_face<T: Styled + ParentElement + StatefulInteractiveElement + FluentBuilder>(
+    control: T,
+    title: &'static str,
+    glyph: &'static str,
+    accent: Option<u32>,
+    enabled: bool,
+) -> T {
+    control
+        .flex()
+        .flex_row()
+        .items_center()
         .justify_center()
         .h(p(31.))
         .min_w(p(32.))
@@ -64,27 +90,16 @@ pub(super) fn button(
         .rounded(p(6.))
         .when(!glyph.is_empty(), |d| d.child(icon(glyph, 16.)))
         .when(!title.is_empty(), |d| d.child(title))
-        .when(accent, |d| {
-            d.bg(rgb(BLUE))
-                .border_color(rgb(BLUE))
+        .when_some(accent, |d, color| {
+            d.bg(rgb(color))
+                .border_color(rgb(color))
                 .text_color(rgb(0xffffff))
         })
         .when(!enabled, |d| d.opacity(0.48))
-        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(rgb(if accent { 0x075ab2 } else { 0xe2edfa })))
-                .active(move |s| s.bg(rgb(if accent { 0x06478b } else { 0xd2e6fd })))
-                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                    let action = match action {
-                        Action::Rotate { clockwise, .. } => Action::Rotate {
-                            clockwise,
-                            all: e.modifiers().shift,
-                        },
-                        other => other,
-                    };
-                    s.command(action, w, cx)
-                }))
+                .hover(move |s| s.bg(rgb(if accent.is_some() { 0x075ab2 } else { 0xe2edfa })))
+                .active(move |s| s.bg(rgb(if accent.is_some() { 0x06478b } else { 0xd2e6fd })))
         })
 }
 
@@ -109,16 +124,18 @@ impl Reader {
             .flex_shrink_0();
         let open = tool(
             "open",
-            if compact { "" } else { "打开" },
+            "",
             "folder-open",
             Action::Open,
             !self.unavailable,
             cx,
-        );
+        )
+        .role(Role::Button)
+        .aria_label("打开 PDF");
         let history = tool(
             "history",
             if wide || self.view.is_none() {
-                "历史记录"
+                "历史"
             } else {
                 ""
             },
@@ -162,19 +179,31 @@ impl Reader {
                 .border_color(rgb(0xb6d5f9))
                 .text_color(rgb(BLUE))
         };
+        let on_change = cx.listener(Self::set_auto_translate);
+        let translate = button_face(
+            base::Switch::new("auto-translate"),
+            if wide { "划词翻译" } else { "" },
+            "languages",
+            self.auto_translate.then_some(TRANSLATE_ON),
+            true,
+        )
+        .when(compact, |d| d.min_w(p(26.)).px(p(4.)))
+        .accessibility_label("划词翻译")
+        .checked(self.auto_translate)
+        .focus_visible(|s| s.border_color(rgb(0x5aa3ff)))
+        .tooltip(|w, cx| {
+            Tooltip::new("划词翻译开启后将新选中的文字发给已配置的 AI 服务，可能消耗额度")
+                .build(w, cx)
+        })
+        .on_change(move |next, _, w, cx| on_change(&next, w, cx));
         let left = row()
             .gap(p(gap))
             .child(open)
             .child(
-                tool(
-                    "pages",
-                    if compact { "" } else { "目录" },
-                    "panel-left",
-                    Action::Sidebar,
-                    true,
-                    cx,
-                )
-                .when(self.sidebar, active),
+                tool("pages", "", "panel-left", Action::Sidebar, true, cx)
+                    .role(Role::Button)
+                    .aria_label("目录")
+                    .when(self.sidebar, active),
             )
             .child(history)
             .child(
@@ -190,16 +219,7 @@ impl Reader {
                 .test_support(),
             )
             .when(!compact, |d| d.child(divider()))
-            .child(
-                Switch::new("auto-translate")
-                    .label("划词翻译")
-                    .label_side(Side::Left)
-                    .color(rgb(BLUE))
-                    .checked(self.auto_translate)
-                    .when(compact, |switch| switch.small())
-                    .tooltip("开启后将新选中的文字发给已配置的 AI 服务，可能消耗额度")
-                    .on_change(cx.listener(Self::set_auto_translate)),
-            )
+            .child(translate)
             .child(settings);
         let nav = row()
             .gap(p(gap))

@@ -106,7 +106,7 @@ try:
             w.ReleaseDC(h, dc)
 
     for _ in range(3):
-        click(45, 58)
+        click(29, 58)  # open
         time.sleep(0.65)
         if find_dialog():
             break
@@ -168,7 +168,7 @@ try:
 
         wait_until(lambda: history_paths() == [doc])
         width, height = [n / scale for n in w.GetClientRect(h)[2:]]
-        history_x = 207 if width >= 1020 else 176 if width >= 760 else 86
+        history_x = 126 if width >= 1020 else 109 if width >= 810 else 81
         click(history_x, 58)
         time.sleep(0.65)
         top = 84 + max(18, (height - 113 - 498) / 2)
@@ -203,7 +203,7 @@ try:
     # Exercise the shipped build as well. The driver builds assert the
     # individual result indices, rotations and selection rectangles.
     if width >= 1020:
-        click(295, 58)
+        click(200, 58)  # search
         time.sleep(0.25)
         for ch in "screen":
             w.PostMessage(h, c.WM_CHAR, ord(ch), 1)
