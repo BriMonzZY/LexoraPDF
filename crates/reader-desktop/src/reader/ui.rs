@@ -1,6 +1,6 @@
 use super::*;
 use controls::Action;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{base::A11yDisabledExt, component::tooltip::Tooltip};
 
 const MARK: &[u8] = include_bytes!("../../../../resources/LexoraPDF.svg");
 const WELCOME: &[u8] = include_bytes!("../../../../resources/welcome.svg");
@@ -25,6 +25,7 @@ pub(super) fn button(
         matches!(action, Action::Submit | Action::RetryTranslation) || id == "open-primary";
     let tip = match action {
         Action::Open => "打开 PDF  ·  Ctrl + O",
+        Action::Print { .. } => "打印  ·  Ctrl + P，按住 Shift 点击可打印当前页",
         Action::History => "历史记录  ·  Ctrl + H",
         Action::Settings => "翻译设置  ·  Ctrl + ,",
         Action::Find => "搜索文档  ·  Ctrl + F",
@@ -57,6 +58,9 @@ pub(super) fn button(
         .when(enabled, |d| {
             d.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 let action = match action {
+                    Action::Print { .. } => Action::Print {
+                        current: e.modifiers().shift,
+                    },
                     Action::Rotate { clockwise, .. } => Action::Rotate {
                         clockwise,
                         all: e.modifiers().shift,
@@ -131,7 +135,21 @@ impl Reader {
             cx,
         )
         .role(Role::Button)
-        .aria_label("打开 PDF");
+        .aria_label("打开 PDF")
+        .test_support();
+        let can_print = self.view.is_some() && self.printing.available();
+        let print = tool(
+            "print",
+            "",
+            "printer",
+            Action::Print { current: false },
+            can_print,
+            cx,
+        )
+        .role(Role::Button)
+        .aria_label("打印")
+        .test_support()
+        .a11y_disabled(!can_print);
         let active = |d: Stateful<Div>| {
             d.bg(rgb(0xe0efff))
                 .border_color(rgb(0xb6d5f9))
@@ -174,6 +192,7 @@ impl Reader {
                     row()
                         .gap(p(6.))
                         .child(open)
+                        .child(print)
                         .when(self.file.is_some(), |d| d.child(history()))
                         .child(settings),
                 )
@@ -203,11 +222,13 @@ impl Reader {
         let left = row()
             .gap(p(gap))
             .child(open)
+            .child(print)
             .child(
                 tool("pages", "", "panel-left", Action::Sidebar, true, cx)
                     .role(Role::Button)
                     .aria_label("目录")
-                    .when(self.sidebar, active),
+                    .when(self.sidebar, active)
+                    .test_support(),
             )
             .child(history())
             .child(
@@ -475,7 +496,9 @@ impl Reader {
             let i = v.current();
             let size = v.size(i);
             let angle = v.rotation(i).degrees();
-            let detail = if let Some(msg) = &self.problem {
+            let detail = if let Some(msg) = &self.printing.status {
+                msg.clone()
+            } else if let Some(msg) = &self.problem {
                 msg.clone()
             } else if self.progress.as_ref().is_some_and(|p| p.failed) {
                 "阅读进度保存失败".into()
@@ -519,7 +542,11 @@ impl Reader {
                 )
                 .child(
                     div()
-                        .text_color(rgb(if self.copied { 0x00835c } else { MUTED }))
+                        .text_color(rgb(if self.copied && self.printing.status.is_none() {
+                            0x00835c
+                        } else {
+                            MUTED
+                        }))
                         .child(detail),
                 );
         } else {

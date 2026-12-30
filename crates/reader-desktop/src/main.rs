@@ -17,6 +17,7 @@ assets::icon_assets!(
         ListTree,
         Bookmark,
         FileClock,
+        Printer,
         Trash,
         RotateCcw,
         CaseSensitive,

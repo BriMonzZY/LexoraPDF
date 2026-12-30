@@ -6,15 +6,18 @@ version = 4
 name = "LexoraPDF"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "embed-resource",
  "gpui-kit",
  "image",
+ "raw-window-handle",
  "reader-ai",
  "reader-app",
  "reader-core",
  "reader-pdf",
  "reader-store",
  "reader-view-logic",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

@@ -4,10 +4,10 @@ pub mod history;
 pub mod settings;
 pub mod translation;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use reader_core::{
-    Bookmark, Destination, PageBitmap, PageOffset, PageSize, RenderSpec, SearchMatch, Selection,
-    SelectionRequest,
+    Bookmark, Destination, MAX_PAGE_BYTES, PageBitmap, PageOffset, PageSize, RenderSpec, Rotation,
+    SearchMatch, Selection, SelectionRequest,
 };
 use std::{
     path::{Path, PathBuf},
@@ -24,6 +24,8 @@ pub struct OpenFile {
 pub struct Document {
     pub count: usize,
     pub first: Vec<PageSize>,
+    /// Raster resolution permitted for printing, or None if printing is disabled.
+    pub print_dpi: Option<u32>,
     pub fingerprint: Option<history::Fingerprint>,
 }
 
@@ -90,18 +92,89 @@ enum Job {
     Close,
 }
 
-type Call = (Job, oneshot::Sender<Event>);
+enum Call {
+    View(u64, Job, oneshot::Sender<Event>),
+    Print {
+        session: u64,
+        page: usize,
+        rotation: Rotation,
+        reply: oneshot::Sender<Result<PageBitmap>>,
+    },
+}
+
+/// One page at a time from the open document. No file reopen, cached screen
+/// raster, password copy or PDFium handle on the printer thread.
+pub struct PrintSource {
+    session: u64,
+    calls: mpsc::WeakSender<Call>,
+}
+
+impl PrintSource {
+    pub fn page(&self, page: usize, rotation: Rotation) -> Result<PageBitmap> {
+        let (reply, result) = oneshot::channel();
+        let calls = self.calls.upgrade().context("文档线程已关闭")?;
+        calls
+            .blocking_send(Call::Print {
+                session: self.session,
+                page,
+                rotation,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("文档线程已关闭"))?;
+        result.blocking_recv().context("文档线程已关闭")?
+    }
+}
+
+fn print_page(
+    engine: &impl DocumentEngine,
+    page: usize,
+    rotation: Rotation,
+    dpi: u32,
+) -> Result<PageBitmap> {
+    let sizes = engine.measure(page, 1)?;
+    let size = rotation.size(*sizes.first().context("无法读取打印页面尺寸")?);
+    let scale = dpi as f64 / 72.;
+    // Like thumbnails, printed pages need no text hit map.
+    let (mut spec, _) = RenderSpec::fit(page, size.w * scale, size.h * scale, MAX_PAGE_BYTES, true);
+    spec.rotation = rotation;
+    engine.render(spec)
+}
+
 pub struct Worker(mpsc::Receiver<Call>);
 
 impl Worker {
     pub fn run(mut self, engine: &mut impl DocumentEngine) {
-        while let Some((job, reply)) = self.0.blocking_recv() {
+        let mut printable = None;
+        while let Some(call) = self.0.blocking_recv() {
+            let (session, job, reply) = match call {
+                Call::View(session, job, reply) => (session, job, reply),
+                Call::Print {
+                    session,
+                    page,
+                    rotation,
+                    reply,
+                } => {
+                    let result = match printable {
+                        Some((id, dpi)) if id == session => print_page(engine, page, rotation, dpi),
+                        _ => Err(anyhow::anyhow!("文档已切换或不允许打印")),
+                    };
+                    let _ = reply.send(result);
+                    continue;
+                }
+            };
             let event = match job {
                 Job::Open(file) => {
                     engine.close();
-                    Event::Opened(engine.open(&file.path, file.password.as_deref()))
+                    let opened = engine.open(&file.path, file.password.as_deref());
+                    printable = opened
+                        .as_ref()
+                        .ok()
+                        .and_then(|doc| doc.print_dpi)
+                        .map(|dpi| (session, dpi));
+                    Event::Opened(opened)
                 }
                 Job::Close => {
+                    printable = None;
                     engine.close();
                     Event::Closed
                 }
@@ -202,6 +275,16 @@ pub type Updates = mpsc::Receiver<(u64, Event)>;
 pub struct Commands {
     pub viewport: watch::Sender<Intent>,
     pub translate: translation::Translator,
+    calls: mpsc::WeakSender<Call>,
+}
+
+impl Commands {
+    pub fn print_source(&self, session: u64) -> PrintSource {
+        PrintSource {
+            session,
+            calls: self.calls.clone(),
+        }
+    }
 }
 
 pub fn start(
@@ -210,12 +293,13 @@ pub fn start(
 ) -> (Commands, Updates, thread::JoinHandle<()>) {
     let (viewport, mut latest) = watch::channel(Intent::default());
     let (translate, translations) = mpsc::channel(2);
+    let (calls, queue) = mpsc::channel::<Call>(1);
     let commands = Commands {
         viewport,
         translate: translation::Translator(translate),
+        calls: calls.downgrade(),
     };
     let (events, updates) = mpsc::channel(2);
-    let (calls, queue) = mpsc::channel::<Call>(1);
     let report = events.clone();
     let worker = thread::Builder::new()
         .name("pdfium".into())
@@ -246,7 +330,11 @@ pub fn start(
                             continue;
                         };
                         let (reply, result) = oneshot::channel();
-                        if calls.send((job, reply)).await.is_err() {
+                        if calls
+                            .send(Call::View(planner.session, job, reply))
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                         let Ok(event) = result.await else { break };

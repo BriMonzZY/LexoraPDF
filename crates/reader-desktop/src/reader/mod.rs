@@ -5,6 +5,7 @@ mod directory;
 mod find;
 mod history;
 mod popup;
+mod printing;
 mod progress;
 mod settings;
 mod translation;
@@ -94,6 +95,7 @@ pub struct Reader {
     history: history::Panel,
     settings: settings::Panel,
     find: find::Panel,
+    printing: printing::State,
     session: u64,
     file: Option<PathBuf>,
     view: Option<Layout>,
@@ -213,6 +215,7 @@ impl Reader {
             history: history::Panel::new(history),
             settings: settings::Panel::new(preferences, window, cx),
             find: find::Panel::new(window, cx),
+            printing: printing::State::default(),
             session: 0,
             file: None,
             view: None,
@@ -277,6 +280,7 @@ impl Reader {
             return;
         }
         self.finish_reading();
+        self.printing = printing::State::default();
         self.pending_view = None;
         self.session += 1;
         self.history.hide();
@@ -339,7 +343,10 @@ impl Reader {
                     .is_some_and(|f| f.password.is_some());
                 self.commands.viewport.send_modify(|req| req.open = None);
                 match result {
-                    Ok(doc) => self.begin_reading(doc, w, cx),
+                    Ok(doc) => {
+                        self.printing.allowed = doc.print_dpi.is_some();
+                        self.begin_reading(doc, w, cx);
+                    }
                     Err(OpenError::Password) => {
                         self.locked = true;
                         if tried_password {

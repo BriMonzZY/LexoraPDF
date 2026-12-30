@@ -172,6 +172,7 @@ def smoke():
         "interaction",
         FIXTURE,
         [
+            "find id:open", "find id:print", "find id:pages",
             "drag 310 371 to 398 403 duration=220",
             "wait 350",
             "screenshot target/selection.png",
@@ -203,12 +204,14 @@ def smoke():
             "wait 220",
             "click 1031 58",
             "wait 250",
-            "click 69 58",  # toggle the sidebar
+            "click id:pages",  # toggle the sidebar
             "resize 750 560",
             "wait 400",
+            "find id:open", "find id:print", "find id:pages",
             "screenshot target/narrow.png",
             "key ctrl-w",
             "wait 200",
+            "find id:print",
             "screenshot target/welcome.png",
         ],
     )
@@ -216,6 +219,15 @@ def smoke():
     widths = [int(x) for x in re.findall(r"page=1 width=(\d+)", trace)]
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
+    replies = (TARGET / "interaction.jsonl").read_text(encoding="utf8").splitlines()
+    buttons = [r["elements"][0] for r in map(json.loads, replies) if "elements" in r]
+    for left, printer, right in (buttons[:3], buttons[3:6]):
+        assert printer["visible"] and printer["label"] == "打印"
+        assert bool(printer["disabled"]) == (sys.platform != "win32")
+        a, b, c = (item["bounds"] for item in (left, printer, right))
+        assert a["y"] == b["y"] == c["y"]
+        assert a["x"] + a["width"] <= b["x"] < b["x"] + b["width"] <= c["x"]
+    assert buttons[6]["disabled"]  # no document on the welcome screen
 
 
 def translation():

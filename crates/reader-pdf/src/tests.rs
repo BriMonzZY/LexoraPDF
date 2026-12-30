@@ -61,6 +61,7 @@ fn packaged_pdfium_real_pixels_text_and_geometry() -> Result<()> {
         .open(&root.join("tests/fixtures/reader.pdf"), None)
         .unwrap();
     assert_eq!(doc.count, 4);
+    assert_eq!(doc.print_dpi, Some(300));
     assert!(engine.bookmarks()?.is_empty());
     assert_eq!(doc.first[2], PageSize { w: 680., h: 420. });
     let bitmap = engine.render(hit(0, 0., 0., 1.).spec)?;

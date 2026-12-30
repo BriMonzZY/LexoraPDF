@@ -114,6 +114,14 @@ impl DocumentEngine for Engine<'_> {
         if !(1..=1_000_000).contains(&count) {
             return Err(OpenError::Failed("页数无效或超过限制。".into()));
         }
+        let permissions = doc.permissions();
+        let print_dpi = if permissions.can_print_high_quality().unwrap_or(false) {
+            Some(300)
+        } else if permissions.can_print_only_low_quality().unwrap_or(false) {
+            Some(150)
+        } else {
+            None
+        };
         self.doc = Some(doc);
         let count = count as usize;
         let first = self.measure(0, count.min(24)).map_err(|e| {
@@ -123,6 +131,7 @@ impl DocumentEngine for Engine<'_> {
         Ok(Document {
             count,
             first,
+            print_dpi,
             fingerprint: identity.and_then(fingerprint::Source::identify),
         })
     }

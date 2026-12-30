@@ -14,6 +14,7 @@ fn copy_text(text: &str, cx: &App) {
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Open,
+    Print { current: bool },
     History,
     Settings,
     Find,
@@ -119,6 +120,7 @@ impl Reader {
         }
         match action {
             Open => self.choose(w, cx),
+            Print { current } => self.print_document(current, w, cx),
             History => self.toggle_history(w, cx),
             Settings => self.open_settings(false, w, cx),
             Find => self.find.show(w, cx),
@@ -215,6 +217,15 @@ impl Reader {
             return;
         }
         let action = match k.key.as_str() {
+            "p" if k.modifiers.control && !k.modifiers.alt => Print {
+                current: k.modifiers.shift,
+            },
+            "escape" if self.printing.busy => {
+                self.printing.cancel();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             "f" if k.modifiers.control => Find,
             "r" if k.modifiers.control => Rotate {
                 clockwise: !k.modifiers.shift,
