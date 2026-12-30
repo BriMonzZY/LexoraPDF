@@ -80,11 +80,32 @@ def check(profile, service):
     assert "{源语言}" in default and "{目标语言}" in default
     assert not found[7][0]["checked"]
 
+    # Both drop-downs stay on one line, even at the minimum window size.
+    fields = "find role:combobox"
+    source, target = "click id:source-language", "click id:target-language"
+    _, found = scenario("settings-languages", [
+        OPEN, fields, "resize 650 430", "wait 250", fields,
+        source, "find role:listitem", "key down", "key escape", fields,
+        target, "find role:listitem", "key down", "key enter", fields,
+        "click id:cancel-settings", OPEN, fields,
+    ], doc=None)
+    wide, narrow, sources, dismissed, targets, changed, reopened = found
+    for left, right in (wide, narrow):
+        assert (left["label"], right["label"]) == ("源语言", "目标语言")
+        assert left["bounds"]["y"] == right["bounds"]["y"]
+        assert left["bounds"]["x"] + left["bounds"]["width"] < right["bounds"]["x"]
+    languages = ["简体中文", "繁体中文", "英语", "日语", "韩语"]
+    assert [item["label"] for item in sources] == ["自动识别", *languages]
+    assert [item["label"] for item in targets] == languages
+    for pair in (wide, narrow, dismissed, reopened):
+        assert [item["value"] for item in pair] == ["自动识别", "简体中文"]
+    assert [item["value"] for item in changed] == ["自动识别", "繁体中文"]
+
     # A connection test works from the welcome page without a PDF.
     trace, found = scenario("settings-test", [
         OPEN, *fill("base-url", service.base_url + "/chat/completions/"),
         *fill("model", MODEL), *fill("api-key", TOKEN),
-        "click id:source-en", "click id:target-ja", TEST, "wait 800",
+        source, "click label:英语", target, "click label:日语", TEST, "wait 800",
         NOTICE, "find id:api-key", "find id:key-status",
         SAVE, WAIT, "find id:settings-panel",
     ], doc=None)
@@ -97,14 +118,16 @@ def check(profile, service):
     assert not directory.exists()
 
     trace, found = scenario("settings-auth", [
-        "key home", WAIT, "click id:auto-translate", "find id:key-status",
+        "key home", WAIT, "click id:auto-translate", fields, "find id:key-status",
         *fill("api-key", "incorrect-fixture-token"), SAVE, WAIT, DRAW, WAIT, POPUP,
         "screenshot target/settings-auth.png", "key ctrl-c", "click id:retry-translation", WAIT,
         POPUP, "key pagedown", "wait 200", "key home", WAIT,
         OPEN, *fill("model", "redirect"), *fill("api-key", TOKEN), TEST, WAIT, NOTICE,
-        *fill("model", MODEL), "click id:source-auto", "click id:target-zh-Hans",
+        *fill("model", MODEL), source, "click label:自动识别", target, "click label:简体中文",
         "click id:remember-key", SAVE, WAIT, DRAW, WAIT, POPUP,
     ])
+    restored, *found = found
+    assert [item["value"] for item in restored] == ["英语", "日语"]
     assert "未配置" in found[0][0]["label"]
     assert all("认证失败" in result[0]["label"] for result in found[1:3]), found
     assert "clipboard_chars=82" in trace and "current_page=2" in trace
@@ -213,7 +236,7 @@ def check(profile, service):
     assert assert_request(service.calls[-1]) == "Hello, world!"
     assert stored()[4] is None and stored()[6] == 20
     assert not sealed.exists() and not list(directory.iterdir())
-    print("PASS: offline, masking, test, prompt edit/cancel/save/reset, font size, popup, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
+    print("PASS: offline, masking, language menus, test, prompt edit/cancel/save/reset, font size, popup, 401/retry, redirect, DPAPI restart, endpoint binding, removal")
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
 use super::*;
 use gpui_kit::component::{
-    Disableable,
+    Disableable, IndexPath,
     checkbox::Checkbox,
     input::{Textarea, TextareaState},
     scroll::ScrollableElement,
+    searchable_list::SearchableListItem,
+    select::{Select, SelectEvent, SelectState},
 };
 use reader_app::settings::{
     DEFAULT_PROMPT, LANGUAGES, MAX_FONT_SIZE, MIN_FONT_SIZE, Preferences, Profile, Settings,
@@ -30,12 +32,32 @@ pub(super) struct Panel {
     form: Option<Form>,
 }
 
+#[derive(Clone)]
+struct Language {
+    code: &'static str,
+    name: &'static str,
+}
+
+impl SearchableListItem for Language {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.name.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.code
+    }
+}
+
+type LanguageSelect = Entity<SelectState<Vec<Language>>>;
+
 struct Form {
     address: Entity<InputState>,
     model: Entity<InputState>,
     key: Entity<InputState>,
-    source: String,
-    target: String,
+    source: LanguageSelect,
+    target: LanguageSelect,
     font_size: u16,
     prompt: Entity<TextareaState>,
     remember: bool,
@@ -114,8 +136,18 @@ impl Form {
             Profile {
                 base_url: self.address.read(cx).value().to_string(),
                 model: self.model.read(cx).value().to_string(),
-                source: self.source.clone(),
-                target: self.target.clone(),
+                source: self
+                    .source
+                    .read(cx)
+                    .selected_value()
+                    .ok_or("请选择源语言。")?
+                    .to_string(),
+                target: self
+                    .target
+                    .read(cx)
+                    .selected_value()
+                    .ok_or("请选择目标语言。")?
+                    .to_string(),
                 prompt: self.prompt.read(cx).value().to_string(),
             },
             self.font_size,
@@ -126,6 +158,34 @@ impl Form {
 }
 
 impl Reader {
+    fn language_select(
+        selected: &str,
+        allow_auto: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LanguageSelect {
+        let items: Vec<_> = LANGUAGES
+            .iter()
+            .filter(|&&(code, _)| allow_auto || code != "auto")
+            .map(|&(code, name)| Language { code, name })
+            .collect();
+        let index = items
+            .iter()
+            .position(|item| item.code == selected)
+            .map(IndexPath::new);
+        let field = cx.new(|cx| SelectState::new(items, index, w, cx));
+        cx.subscribe(&field, |s, _, _: &SelectEvent<Vec<Language>>, cx| {
+            if let Some(form) = &mut s.settings.form
+                && !form.busy()
+            {
+                form.edited();
+                cx.notify();
+            }
+        })
+        .detach();
+        field
+    }
+
     pub(super) fn open_settings(&mut self, activate: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.settings.loading {
             self.settings.open_after_load = Some(activate);
@@ -204,8 +264,8 @@ impl Reader {
             address,
             model,
             key,
-            source: p.source.clone(),
-            target: p.target.clone(),
+            source: Self::language_select(&p.source, true, w, cx),
+            target: Self::language_select(&p.target, false, w, cx),
             font_size: draft.font_size(),
             prompt,
             remember: draft.remembered(),
@@ -336,53 +396,6 @@ impl Reader {
             });
         })
         .detach();
-    }
-
-    fn language_row(&self, source: bool, f: &Form, small: bool, cx: &Context<Self>) -> Div {
-        let selected = if source { &f.source } else { &f.target };
-        let mut choices = row().gap(p(4.));
-        for &(id, name) in LANGUAGES {
-            if !source && id == "auto" {
-                continue;
-            }
-            let prefix = if source { "source" } else { "target" };
-            let choice = row()
-                .id(SharedString::from(format!("{prefix}-{id}")))
-                .role(Role::Button)
-                .aria_label(name)
-                .justify_center()
-                .h(p(if small { 24. } else { 30. }))
-                .px(p(10.))
-                .rounded(p(6.))
-                .text_size(p(13.))
-                .border_1()
-                .border_color(rgb(LINE))
-                .text_color(rgb(MUTED))
-                .child(name)
-                .when(selected == id, |d| {
-                    d.bg(rgb(0xe8f3ff))
-                        .border_color(rgb(0x99c6f2))
-                        .text_color(rgb(BLUE))
-                })
-                .when(!f.busy(), |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xe8f3ff)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(f) = &mut s.settings.form {
-                                if source {
-                                    f.source = id.into();
-                                } else {
-                                    f.target = id.into();
-                                }
-                                f.edited();
-                                cx.notify();
-                            }
-                        }))
-                })
-                .test_support();
-            choices = choices.child(choice);
-        }
-        line(if source { "源语言" } else { "目标语言" }, choices)
     }
 
     fn font_size_row(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
@@ -574,6 +587,19 @@ impl Reader {
                 ),
             )
         };
+        let language = |id: &'static str, label: &'static str, field: &LanguageSelect| {
+            line(
+                label,
+                div().flex_1().min_w_0().child(
+                    Select::new(field)
+                        .id(id)
+                        .accessibility_label(label)
+                        .when(small, |field| field.small())
+                        .disabled(f.busy()),
+                ),
+            )
+            .flex_1()
+        };
         let body = column()
             .flex_shrink_0()
             .px(p(24.))
@@ -643,8 +669,13 @@ impl Reader {
             .when(!compact, |d| {
                 d.child(div().my(p(3.)).h(p(1.)).bg(rgb(LINE)))
             })
-            .child(self.language_row(true, f, small, cx))
-            .child(self.language_row(false, f, small, cx))
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap(p(24.))
+                    .child(language("source-language", "源语言", &f.source))
+                    .child(language("target-language", "目标语言", &f.target)),
+            )
             .child(self.font_size_row(f, small, cx))
             .child(self.prompt_editor(f, small, cx));
         let notice = f.notice.clone().map(|(message, color)| {
