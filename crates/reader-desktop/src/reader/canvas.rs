@@ -166,14 +166,23 @@ impl Reader {
             .bg(rgb(0xffffff))
             .shadow_md()
             .overflow_hidden();
-        if let Some(frame) = self.sharp_page_frame(v, page) {
+        // Fit-to-width changes the raster size on every divider move. Keep the
+        // page visible until its replacement arrives, but never hit-test a preview.
+        let failed = self.failed.iter().any(|k| k.page == page && !k.thumbnail);
+        let frame = if v.zoom == Zoom::Width && !failed {
+            self.cache
+                .get(page, false)
+                .filter(|f| f.spec.rotation == v.rotation(page))
+        } else {
+            self.sharp_page_frame(v, page)
+        };
+        if let Some(frame) = frame {
             layer = layer.child(
                 img(frame.image.clone())
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             );
         } else {
-            let failed = self.failed.iter().any(|k| k.page == page && !k.thumbnail);
             layer = layer.child(
                 row()
                     .h_full()
@@ -305,6 +314,7 @@ impl Reader {
             .rounded(p(9.))
             .when(self.sidebar, |d| d.child(self.directory_panel(v, cx)))
             .child(paper)
+            .when(self.sidebar, |d| d.child(self.directory_divider(cx)))
             .on_scroll(cx.listener(Self::scroll))
             .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
                 let x = num(e.position.x) - s.left();

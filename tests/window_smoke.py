@@ -172,9 +172,11 @@ def smoke():
         "interaction",
         FIXTURE,
         [
-            "find id:open", "find id:print", "find id:pages",
+            "find id:reader-status",
             "drag 310 371 to 398 403 duration=220",
             "wait 350",
+            "find id:reader-status",
+            "find id:open", "find id:print", "find id:pages",
             "screenshot target/selection.png",
             # Keep Ctrl down across the wheel event in the in-process driver.
             "down 410 370 right mods=ctrl",
@@ -213,6 +215,7 @@ def smoke():
             "wait 200",
             "find id:print",
             "find id:title-bar", "find id:title-icon",
+            "find id:reader-status",
             "screenshot target/welcome.png",
         ],
     )
@@ -221,7 +224,13 @@ def smoke():
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
     replies = (TARGET / "interaction.jsonl").read_text(encoding="utf8").splitlines()
-    elements = [r["elements"][0] for r in map(json.loads, replies) if "elements" in r]
+    reading, selected, *controls, welcome = [
+        r["elements"] for r in map(json.loads, replies) if "elements" in r
+    ]
+    assert reading[0]["label"] == "第 1 页，共 4 页" and not reading[0]["value"]
+    assert selected[0]["value"] == "已选择 53 个字符"
+    assert not welcome
+    elements = [match[0] for match in controls]
     for left, printer, right in (elements[:3], elements[3:6]):
         assert printer["visible"] and printer["label"] == "打印"
         assert bool(printer["disabled"]) == (sys.platform != "win32")
@@ -971,6 +980,42 @@ def history():
 
 
 def bookmarks():
+    divider = "find id:directory-divider"
+    trace = run(
+        "directory-resize",
+        BOOKMARKS,
+        [
+            divider,
+            # Grab off-centre, leave the canvas, release, then move without dragging.
+            "down 172 360", "move 252 42", "wait 120", divider,
+            "up 252 42", "move 580 375", "wait 120", divider,
+            # Widening the sidebar by 80 px moved the centred page by 40 px.
+            "drag 350 371 to 438 403 duration=220", "wait 300",
+            "click 196 106", "wait 300", divider,
+            "drag id:directory-divider to 400 385 duration=220", divider,
+            "key ctrl-c", "key escape", "key ctrl-2", "wait 350",
+            "screenshot target/directory-wide.png",
+            "click id:pages", divider, "click id:pages", divider,
+            "resize 650 430", "wait 300", divider,
+            "resize 1140 800", "wait 300", divider,
+            "drag id:directory-divider to 36 385 duration=220", divider,
+            "click id:directory-divider count=2", divider,
+            "click 55 106", divider, "click id:directory-divider count=2", divider,
+        ],
+        options={"LEXORA_TEST_CLIPBOARD": "1"},
+    )
+    replies = (TARGET / "directory-resize.jsonl").read_text(encoding="utf8").splitlines()
+    bars = [r["elements"] for r in map(json.loads, replies) if "elements" in r]
+    expected = [170, 250, 250, 266, 400, None, 400, 278, 400, 156, 266, 250, 170]
+    for matches, x in zip(bars, expected, strict=True):
+        if x is None:
+            assert not matches
+        else:
+            bounds = matches[0]["bounds"]
+            assert abs(bounds["x"] + bounds["width"] / 2 - x) < 1, (bounds, x)
+    assert "clipboard_chars=53" in trace
+    assert re.findall(r"current_page=(\d+)", trace) == ["1"]
+
     trace = run(
         "bookmarks",
         BOOKMARKS,

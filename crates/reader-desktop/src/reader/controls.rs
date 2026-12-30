@@ -462,6 +462,9 @@ impl Reader {
                     self.gesture = Some(Gesture::Pan(point));
                 }
             }
+            Some(Gesture::ResizeDirectory { offset }) => {
+                return self.directory.resize(num(point.x) - PAD - offset);
+            }
             Some(Gesture::Bar { target, offset }) => {
                 if let Some(bar) = target.bar(v, &self.directory) {
                     let scroll = bar.scroll_at(target.cursor(x, y), offset);

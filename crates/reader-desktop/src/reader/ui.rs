@@ -521,91 +521,89 @@ impl Reader {
             .child(div().h(p(25.)))
     }
 
-    fn status(&self, wide: bool, colors: &Palette) -> Div {
-        let mut status = row()
+    // Keep receiving motion when the pointer leaves a divider or popup handle.
+    fn drag_layer(&self, cx: &Context<Self>) -> Option<Div> {
+        let cursor = match self.gesture? {
+            Gesture::ResizeDirectory { .. } => CursorStyle::ResizeLeftRight,
+            Gesture::DragTranslation(drag) => drag.cursor(),
+            _ => return None,
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(cursor)
+                .on_mouse_move(cx.listener(Self::motion))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::up)),
+        )
+    }
+
+    fn status(&self, v: &Layout, wide: bool, colors: &Palette) -> impl IntoElement {
+        let i = v.current();
+        let page: SharedString = format!("第 {} 页，共 {} 页", i + 1, v.count()).into();
+        let bar = row()
+            .id("reader-status")
+            .role(Role::Status)
+            .aria_label(page.clone())
             .w_full()
             .h(p(FOOT))
             .flex_shrink_0()
-            .justify_between()
+            .gap(p(10.))
             .px(p(17.))
             .text_size(p(12.))
-            .text_color(colors.muted);
-        if let Some(v) = &self.view {
-            let i = v.current();
-            let size = v.size(i);
-            let angle = v.rotation(i).degrees();
-            let detail = if let Some(msg) = &self.printing.status {
-                msg.clone()
-            } else if let Some(msg) = &self.problem {
-                msg.clone()
-            } else if self.progress.as_ref().is_some_and(|p| p.failed) {
-                "阅读进度保存失败".into()
-            } else if self.copied {
-                "已复制到剪贴板".into()
-            } else if self.preview.is_some() || !self.selection.text.is_empty() {
-                let count = self.preview.as_ref().map_or_else(
-                    || Some(self.selection.text.chars().count()),
-                    |preview| preview.characters,
-                );
-                match count {
-                    Some(n) => format!("已选择 {n} 个字符    Ctrl + C 复制"),
-                    None => "已选择文字    Ctrl + C 复制".into(),
-                }
-            } else if self
-                .cache
-                .get(i, false)
-                .is_some_and(|f| f.text.glyphs.is_empty())
-            {
-                "本页无可提取文字".into()
-            } else if self.limited {
-                "已限制单页渲染分辨率".into()
-            } else if wide {
-                "Ctrl + 滚轮缩放     ·     空白处拖动页面，文字上拖选".into()
-            } else {
-                String::new()
-            };
-            status = status
-                .child(
-                    row()
-                        .gap(p(10.))
-                        .child(icon("file-text", 14.))
-                        .child(format!("第 {} 页，共 {} 页", i + 1, v.count()))
-                        .when(wide, |d| {
-                            d.child(divider(colors))
-                                .child(format!("{:.0} × {:.0} pt", size.w, size.h))
-                                .when(angle != 0, |row| {
-                                    row.child(divider(colors)).child(format!("旋转 {angle}°"))
-                                })
-                        }),
-                )
-                .child(
-                    div()
-                        .text_color(if self.copied && self.printing.status.is_none() {
-                            colors.success
-                        } else {
-                            colors.muted
-                        })
-                        .child(detail),
-                );
-        } else {
-            status = status.child(
-                row()
-                    .gap(p(6.))
-                    .child(icon("book-open", 14.))
-                    .child("本地阅读"),
+            .text_color(colors.muted)
+            .child(icon("file-text", 14.))
+            .child(page)
+            .when(wide, |bar| {
+                let size = v.size(i);
+                let angle = v.rotation(i).degrees();
+                bar.child(divider(colors))
+                    .child(format!("{:.0} × {:.0} pt", size.w, size.h))
+                    .when(angle != 0, |bar| {
+                        bar.child(divider(colors)).child(format!("旋转 {angle}°"))
+                    })
+            });
+        let detail = if let Some(msg) = &self.printing.status {
+            msg.clone()
+        } else if let Some(msg) = &self.problem {
+            msg.clone()
+        } else if self.progress.as_ref().is_some_and(|p| p.failed) {
+            "阅读进度保存失败".into()
+        } else if self.copied {
+            "已复制到剪贴板".into()
+        } else if self.preview.is_some() || !self.selection.text.is_empty() {
+            let count = self.preview.as_ref().map_or_else(
+                || Some(self.selection.text.chars().count()),
+                |preview| preview.characters,
             );
-        }
-        status.child(
-            row()
-                .gap(p(6.))
-                .child(
-                    div()
-                        .size(p(6.))
-                        .rounded_full()
-                        .bg(rgb(if self.unavailable { 0xdf7251 } else { 0x169379 })),
-                )
-                .child("只读"),
-        )
+            match count {
+                Some(n) => format!("已选择 {n} 个字符"),
+                None => "已选择文字".into(),
+            }
+        } else if self
+            .cache
+            .get(i, false)
+            .is_some_and(|f| f.text.glyphs.is_empty())
+        {
+            "本页无可提取文字".into()
+        } else if self.limited {
+            "已限制单页渲染分辨率".into()
+        } else {
+            return bar.test_support();
+        };
+        bar.aria_value(detail.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_center()
+                    .when(self.copied && self.printing.status.is_none(), |d| {
+                        d.text_color(colors.success)
+                    })
+                    .child(detail),
+            )
+            .test_support()
     }
 }
 
@@ -681,6 +679,7 @@ impl Render for Reader {
                 column()
                     .relative()
                     .px(p(PAD))
+                    .when(self.view.is_none(), |d| d.pb(p(PAD)))
                     .flex_1()
                     .min_h_0()
                     .child(body)
@@ -688,8 +687,10 @@ impl Render for Reader {
                         d.child(self.history_panel(cx))
                     }),
             )
-            .child(self.status(wide, &colors))
-            .children(self.popup_drag_layer(cx))
+            .when_some(self.view.as_ref(), |d, v| {
+                d.child(self.status(v, wide, &colors))
+            })
+            .children(self.drag_layer(cx))
             .children(self.settings_panel(w, cx))
     }
 }

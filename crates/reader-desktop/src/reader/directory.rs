@@ -5,6 +5,8 @@ use reader_core::Bookmark;
 pub(super) const HEADER: f64 = 44.;
 const TREE_ROW: f64 = 34.;
 const INSET: f64 = 6.;
+const MIN_WIDTH: f64 = 144.;
+const MIN_PAPER_WIDTH: f64 = 360.;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) enum Tab {
@@ -16,6 +18,9 @@ pub(super) enum Tab {
 #[derive(Default)]
 pub(super) struct Directory {
     pub tab: Tab,
+    thumbnails_width: Option<f64>,
+    outline_width: Option<f64>,
+    max_width: Option<f64>,
     thumbnails_y: f64,
     outline_y: f64,
     tree: Option<Outline>,
@@ -23,11 +28,43 @@ pub(super) struct Directory {
 }
 
 impl Directory {
+    pub fn clear_document(&mut self) {
+        *self = Self {
+            thumbnails_width: self.thumbnails_width,
+            outline_width: self.outline_width,
+            ..Self::default()
+        };
+    }
+
+    // A smaller window may temporarily constrain the preferred width.
+    pub fn fit_to(&mut self, available: f64) {
+        self.max_width = Some((available - MIN_PAPER_WIDTH).floor().max(MIN_WIDTH));
+    }
+
     pub fn width(&self) -> f64 {
+        let preferred = match self.tab {
+            Tab::Thumbnails => self.thumbnails_width.unwrap_or(158.),
+            Tab::Outline => self.outline_width.unwrap_or(254.),
+        };
+        preferred.min(self.max_width.unwrap_or(preferred))
+    }
+
+    fn preferred_width_mut(&mut self) -> &mut Option<f64> {
         match self.tab {
-            Tab::Thumbnails => 158.,
-            Tab::Outline => 254.,
+            Tab::Thumbnails => &mut self.thumbnails_width,
+            Tab::Outline => &mut self.outline_width,
         }
+    }
+
+    pub fn resize(&mut self, width: f64) -> bool {
+        let width = width
+            .round()
+            .clamp(MIN_WIDTH, self.max_width.unwrap_or(f64::INFINITY));
+        if width == self.width() {
+            return false;
+        }
+        *self.preferred_width_mut() = Some(width);
+        true
     }
 
     pub fn needs_bookmarks(&self) -> bool {
@@ -103,6 +140,49 @@ impl Directory {
 }
 
 impl Reader {
+    pub(super) fn directory_divider(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let accent = palette(cx).accent;
+        let active = matches!(self.gesture, Some(Gesture::ResizeDirectory { .. }));
+        // The scrollbar thumb ends 5 px before the seam. Keep its full width clickable.
+        row()
+            .id("directory-divider")
+            .group("directory-divider")
+            .role(Role::Splitter)
+            .aria_label("调整目录宽度")
+            .absolute()
+            .left(p(self.directory.width() - 4.))
+            .top_0()
+            .bottom_0()
+            .w(p(8.))
+            .justify_center()
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(
+                div()
+                    .w(p(2.))
+                    .h_full()
+                    .group_hover("directory-divider", move |d| d.bg(accent))
+                    .when(active, |d| d.bg(accent)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.focus(&s.focus, cx);
+                    if e.click_count == 2 {
+                        *s.directory.preferred_width_mut() = None;
+                        s.gesture = None;
+                    } else {
+                        s.gesture = Some(Gesture::ResizeDirectory {
+                            offset: num(e.position.x) - s.left(),
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+            .test_support()
+    }
+
     fn directory_header(&self, cx: &Context<Self>) -> Div {
         let colors = palette(cx);
         let tab = |which, id: &'static str, glyph, title: &'static str| {
@@ -218,13 +298,14 @@ impl Reader {
         let open = tree.branch(id);
         let selected = tree.selected() == Some(id);
         let enabled = entry.target.is_some() || open.is_some();
-        let indent = 4. + entry.depth.min(7) as f64 * 15.;
         // Leave short, fully visible labels unobscured on hover.
         let title: SharedString = entry.title.clone().into();
         let page_digits = entry.target.map_or(0, |t| (t.page + 1).ilog10() + 1);
-        let space =
-            self.directory.width() - INSET - BAR_HIT - indent - 24. - 14. - 8. * page_digits as f64;
-        let may_clip = title.chars().count() as f64 * 14. > space;
+        let space = self.directory.width() - INSET - BAR_HIT - 24. - 14. - 8. * page_digits as f64;
+        // Keep room for a title and page number even in a narrow, deeply nested tree.
+        let step = ((space - 4. - 42.) / 7.).clamp(0., 15.);
+        let indent = 4. + entry.depth.min(7) as f64 * step;
+        let may_clip = title.chars().count() as f64 * 14. > space - indent;
         let marker = row()
             .id(("branch", id))
             .justify_center()

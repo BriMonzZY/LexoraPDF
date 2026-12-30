@@ -52,6 +52,10 @@ fn fit(mut r: Rect, bounds: Rect) -> Rect {
 }
 
 impl Drag {
+    pub(super) fn cursor(&self) -> CursorStyle {
+        self.handle.cursor()
+    }
+
     fn frame(&self, point: Point<Pixels>, bounds: Rect) -> Rect {
         use ResizeEdge::*;
         let dx = num(point.x - self.origin.x);
@@ -241,22 +245,6 @@ impl Reader {
                 })
                 .test_support()
         })
-    }
-
-    // Keep receiving motion when the pointer leaves the title or resize handle.
-    pub(super) fn popup_drag_layer(&self, cx: &Context<Self>) -> Option<Div> {
-        let Some(Gesture::DragTranslation(drag)) = self.gesture else {
-            return None;
-        };
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .cursor(drag.handle.cursor())
-                .on_mouse_move(cx.listener(Self::motion))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::up)),
-        )
     }
 }
 

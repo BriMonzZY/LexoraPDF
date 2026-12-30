@@ -87,6 +87,7 @@ enum Gesture {
     Selecting { anchor: Hit, origin: Point<Pixels> },
     Pan(Point<Pixels>),
     Bar { target: ScrollTarget, offset: f64 },
+    ResizeDirectory { offset: f64 },
     DragTranslation(popup::Drag),
 }
 
@@ -297,7 +298,7 @@ impl Reader {
         self.file = path;
         self.current = usize::MAX;
         self.view = None;
-        self.directory = Directory::default();
+        self.directory.clear_document();
         self.started = Instant::now();
         self.first_frame = false;
         self.password
@@ -461,8 +462,9 @@ impl Reader {
         cx.notify();
     }
 
-    fn dimensions(&self, w: &Window) -> (f64, f64) {
+    fn dimensions(&mut self, w: &Window) -> (f64, f64) {
         let size = w.viewport_size();
+        self.directory.fit_to(num(size.width) - 2. * PAD);
         (
             (num(size.width) - self.left() - PAD).max(1.),
             (num(size.height) - self.top() - FOOT).max(1.),
