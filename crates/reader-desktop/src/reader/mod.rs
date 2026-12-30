@@ -29,7 +29,9 @@ use reader_core::{DragPreview, Hit, RenderSpec, Selection, SelectionRequest};
 use reader_view_logic::{Layout, Outline, Scrollbar, Zoom};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
-const TOP: f64 = 84.;
+const TITLE_BAR_HEIGHT: f64 = 48.;
+const TOOLBAR_HEIGHT: f64 = 36.;
+const TOP: f64 = TITLE_BAR_HEIGHT + TOOLBAR_HEIGHT;
 const FIND_HEIGHT: f64 = 43.;
 const FOOT: f64 = 29.;
 const PAD: f64 = 12.;

@@ -212,6 +212,7 @@ def smoke():
             "key ctrl-w",
             "wait 200",
             "find id:print",
+            "find id:title-bar", "find id:title-icon",
             "screenshot target/welcome.png",
         ],
     )
@@ -220,14 +221,20 @@ def smoke():
     assert any(1.18 < w / widths[0] < 1.21 for w in widths)
     assert "page=4 " in trace
     replies = (TARGET / "interaction.jsonl").read_text(encoding="utf8").splitlines()
-    buttons = [r["elements"][0] for r in map(json.loads, replies) if "elements" in r]
-    for left, printer, right in (buttons[:3], buttons[3:6]):
+    elements = [r["elements"][0] for r in map(json.loads, replies) if "elements" in r]
+    for left, printer, right in (elements[:3], elements[3:6]):
         assert printer["visible"] and printer["label"] == "打印"
         assert bool(printer["disabled"]) == (sys.platform != "win32")
         a, b, c = (item["bounds"] for item in (left, printer, right))
         assert a["y"] == b["y"] == c["y"]
         assert a["x"] + a["width"] <= b["x"] < b["x"] + b["width"] <= c["x"]
-    assert buttons[6]["disabled"]  # no document on the welcome screen
+    assert elements[6]["disabled"]  # no document on the welcome screen
+    title, mark = (item["bounds"] for item in elements[7:])
+    # The 24 px icon slot starts 16 px from the left, centered in the title bar.
+    assert abs(title["height"] - 48) < 1
+    assert abs(mark["x"] + mark["width"] / 2 - 28) < 1
+    assert abs(mark["y"] + mark["height"] / 2 - title["height"] / 2) < 1
+    assert title["height"] <= elements[6]["bounds"]["y"]
 
 
 def translation():

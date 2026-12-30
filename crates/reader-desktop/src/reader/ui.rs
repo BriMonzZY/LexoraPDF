@@ -13,6 +13,30 @@ fn art(bytes: &[u8]) -> Img {
     )))
 }
 
+fn title_icon(w: &mut Window, cx: &mut App) -> impl IntoElement {
+    // Leave one device pixel around the mark inside its 24 px slot.
+    let inset = px(1. / w.scale_factor());
+    let side = px(24.) - inset * 2.;
+    let pixels = size(side, side).to_device_pixels(w.scale_factor());
+    // Rasterize at the display size so the small curves survive fractional scaling.
+    let key = ("title-icon", u32::from(pixels.width));
+    let raster = w.use_keyed_state(key, cx, |_, cx| {
+        let renderer = cx.svg_renderer();
+        let svg = renderer.parse_svg(MARK).ok()?;
+        renderer
+            .render_parsed(&svg, SvgSize::ExactSize(pixels))
+            .ok()
+    });
+    raster
+        .read(cx)
+        .clone()
+        .map_or_else(|| art(MARK), img)
+        .id("title-icon")
+        .size(side)
+        .m(inset)
+        .test_support()
+}
+
 pub(super) fn button(
     id: &'static str,
     title: &'static str,
@@ -122,9 +146,10 @@ impl Reader {
         };
         let mut bar = row()
             .justify_between()
+            .items_start()
             .w_full()
             .px(p(PAD))
-            .h(p(TOP - 34.))
+            .h(p(TOOLBAR_HEIGHT))
             .flex_shrink_0();
         let open = tool(
             "open",
@@ -576,14 +601,16 @@ impl Render for Reader {
         self.prepare(w, cx);
         let wide = num(w.viewport_size().width) > 825.;
         let title = TitleBar::new()
+            .h(p(TITLE_BAR_HEIGHT))
             .bg(rgb(0xeff5fa))
-            .border_color(rgb(0xeff5fa))
+            .border_0()
             .text_color(rgb(INK))
             .child(
                 row()
-                    .gap(p(8.))
-                    .pl(p(6.))
-                    .child(art(MARK).size(p(21.)))
+                    .flex_shrink_0()
+                    .gap(p(10.))
+                    .pl(p(4.))
+                    .child(title_icon(w, cx))
                     .child(div().font_weight(FontWeight::MEDIUM).child(APP_NAME)),
             )
             .child(

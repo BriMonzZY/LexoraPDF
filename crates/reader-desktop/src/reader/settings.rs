@@ -720,7 +720,7 @@ impl Reader {
             div()
                 .absolute()
                 .inset_0()
-                .top(p(34.))
+                .top(p(TITLE_BAR_HEIGHT))
                 .px(p(12.))
                 .py(p(if compact { 5. } else { 12. }))
                 .flex()
