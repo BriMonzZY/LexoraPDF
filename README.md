@@ -34,7 +34,7 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 | 目的 | 操作 |
 | --- | --- |
 | 打开、关闭 | 点击工具栏的文件夹图标、按 Ctrl + O 或将 PDF 拖入窗口。Ctrl + W 关闭文档。 |
-| 打印 | 点击文件夹右侧的打印机图标或按 Ctrl + P，在 Windows 打印窗口选择打印机、份数和页码范围。按住 Shift 点击或按 Ctrl + Shift + P 可预填当前页。打印保留页面旋转，按比例居中适应纸张。逐页输出时按 Esc 取消。 |
+| 打印与预览 | 点击文件夹右侧的打印机图标或按 Ctrl + P。在 Windows 11 打印窗口右侧翻页预览，调整纸张大小或方向后可查看更新的布局。按住 Shift 点击或按 Ctrl + Shift + P 可直接预览并选中当前页。确认打印机、份数和页码范围后点击“打印”。逐页输出时按 Esc 取消。 |
 | 继续阅读 | 再次打开 PDF 即可恢复上次的页码、横纵滚动位置、缩放和逐页旋转角度。 |
 | 历史记录 | 初始页左侧直接显示最近打开的 PDF 和上次读到的页码，点击文件名继续阅读。阅读时可点击工具栏“历史”或按 Ctrl + H 查看记录，按 Esc 返回文档。 |
 | 删除记录 | 点击对应行右侧的垃圾桶可直接删除单条。“清空记录”需要再确认，按 Esc 可取消。两种操作都会保留原 PDF 文件。 |
@@ -110,6 +110,8 @@ cargo test --locked --workspace
 ```
 
 打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
+
+在带有打印机的 Windows 11 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/windows_print_preview.py` 可验证系统预览、翻页、取消和再次打开。测试不会提交打印任务。
 
 ## 当前实现
 

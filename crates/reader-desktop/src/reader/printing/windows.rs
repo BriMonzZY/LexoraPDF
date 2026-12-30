@@ -1,9 +1,8 @@
-use super::Update;
+//! GDI fallback for Windows installations without desktop PrintManager.
+use super::{Job, Update, page_range};
 use anyhow::{Context, Result, ensure};
-use reader_app::PrintSource;
-use reader_core::{PageBitmap, ReadingProgress};
+use reader_core::PageBitmap;
 use std::{ops::Range, ptr};
-use tokio::sync::mpsc::Sender;
 use windows_sys::Win32::{
     Foundation::{ERROR_CANCELLED, GetLastError, GlobalFree},
     Graphics::Gdi::{
@@ -46,14 +45,13 @@ impl Drop for Printer {
     }
 }
 
-pub(super) fn print(
-    owner: isize,
-    name: &str,
-    view: ReadingProgress,
-    current: bool,
-    source: PrintSource,
-    updates: &Sender<Update>,
-) -> Result<bool> {
+pub(super) fn print(owner: isize, name: &str, job: &Job) -> Result<bool> {
+    let Job {
+        view,
+        source,
+        updates,
+        ..
+    } = job;
     ensure!(
         unsafe { CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0,
         "无法初始化打印服务"
@@ -74,7 +72,7 @@ pub(super) fn print(
         nStartPage: START_PAGE_GENERAL,
         ..Default::default()
     };
-    if current {
+    if job.current {
         // The modern Windows dialog does not always offer a current-page option.
         // Preselect the actual page number so the user can check it before printing.
         let number = view.page as u32 + 1;
@@ -126,7 +124,7 @@ pub(super) fn print(
     }
     printer.started = true;
     for (i, page) in pages.into_iter().flatten().enumerate() {
-        if updates.blocking_send(Update::Page(i + 1, total)).is_err() {
+        if updates.send(Update::Page(i + 1, total)).is_err() {
             return Ok(false);
         }
         let bitmap = source
@@ -162,8 +160,7 @@ fn page_ranges(
         ensure!(!ranges.is_empty(), "未选择打印页码");
         for range in ranges {
             let (first, last) = (range.nFromPage as usize, range.nToPage as usize);
-            ensure!(first >= 1 && first <= last && last <= count, "页码范围无效");
-            pages.push(first - 1..last);
+            pages.push(page_range(first, last, count).context("页码范围无效")?);
         }
     } else {
         pages.push(0..count);

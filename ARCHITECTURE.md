@@ -78,7 +78,7 @@ LexoraPDF/
 | GPUI 主线程 | 窗口、视图实体、鼠标键盘、页面布局、图像上传和绘制 | 视口变化、选择手势、翻译和任务命令 |
 | Tokio 运行时 | 应用调度、任务状态、HTTP 客户端、超时与限流 | 渲染和提取请求、存储操作、视图事件 |
 | PDFium 专用线程 | 整个进程共用一条。初始化库、打开文档、加载页面、渲染、读取字符、转换坐标并释放句柄 | 带尺寸和像素格式的位图、字符及行矩形、文本或错误 |
-| Windows 打印线程 | 按需启动，持有系统打印对话框和打印机设备上下文，逐页提交到打印队列 | 当前进度、完成或错误信息 |
+| Windows 打印服务 | 在窗口线程注册打印任务，系统通过 WinRT 回调请求预览页和最终输出。旧版 GDI 路径使用独立线程 | 当前进度、完成或错误信息 |
 | SQLite 专用线程 | 一个 `rusqlite::Connection`，负责迁移、读写、短事务和关闭。大文件需要完整指纹时在事务外计算 | 查询结果、提交确认、可恢复的存储错误 |
 
 [PDFium 的公开接口](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdfview.h#16)要求同一时刻串行调用。库、文档、页面、文字页和借用的像素缓冲都留在文档线程。文档线程将像素复制到自有缓冲区，再用 `Arc<PageBitmap>` 与界面共享。提取像素和上传 GPU 仍可能产生拷贝，需计入内存预算。
@@ -114,9 +114,11 @@ LexoraPDF/
 
 ### 打印 PDF
 
-[打印入口](crates/reader-desktop/src/reader/printing.rs)记录当前文档会话、页码和各页旋转角度。[Windows 打印线程](crates/reader-desktop/src/reader/printing/windows.rs)在用户确认后，按选定范围逐页向文档线程请求位图。文档线程核对会话与打印权限，直接使用已打开的 PDF。普通打印最高 300 dpi，低质量权限下最高 150 dpi，单页仍受位图大小限制。打印内容不包含阅读器的选区、搜索高亮和翻译浮窗。
+[打印入口](crates/reader-desktop/src/reader/printing.rs)记录当前文档会话、页码和各页旋转角度。窗口线程通过 `IPrintManagerInterop` 关联当前窗口，退出打印时注销事件。系统无法启动桌面打印管理器时，保留[原有的 GDI 打印路径](crates/reader-desktop/src/reader/printing/windows.rs)。
 
-打印线程按纸张可打印区域等比缩放并居中。按 Esc 或切换文件会关闭进度通道，打印线程在下一次检查时中止尚未提交的任务，释放打印机资源。
+[原生预览](crates/reader-desktop/src/reader/printing/preview.rs)实现 `IPrintDocumentPageSource` 和 `IPrintPreviewPageCollection`。`Paginate` 更新纸张、可打印区域和页数，并保留正在查看的页码。`MakePage` 只请求当前需要的页面，向系统提供 DXGI 图像。确认打印后，`MakeDocument` 按选定范围重新请求打印分辨率的位图，通过 Direct2D 逐页提交。
+
+预览和打印[共用绘制逻辑](crates/reader-desktop/src/reader/printing/preview/drawing.rs)，按纸张可打印区域等比缩放并居中。文档线程核对会话和打印权限，直接使用已打开的 PDF。普通打印最高 300 dpi，低质量权限下最高 150 dpi，单页仍受位图大小限制。两者都不包含选区、搜索高亮和翻译浮窗。按 Esc 或切换文件会关闭进度通道，输出过程在下一次检查时中止尚未提交的任务。
 
 ### 鼠标如何命中 PDF 文字
 

@@ -98,6 +98,7 @@ enum Call {
         session: u64,
         page: usize,
         rotation: Rotation,
+        max_edge: u32,
         reply: oneshot::Sender<Result<PageBitmap>>,
     },
 }
@@ -111,6 +112,10 @@ pub struct PrintSource {
 
 impl PrintSource {
     pub fn page(&self, page: usize, rotation: Rotation) -> Result<PageBitmap> {
+        self.render(page, rotation, reader_core::MAX_EDGE)
+    }
+
+    pub fn render(&self, page: usize, rotation: Rotation, max_edge: u32) -> Result<PageBitmap> {
         let (reply, result) = oneshot::channel();
         let calls = self.calls.upgrade().context("文档线程已关闭")?;
         calls
@@ -118,6 +123,7 @@ impl PrintSource {
                 session: self.session,
                 page,
                 rotation,
+                max_edge,
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("文档线程已关闭"))?;
@@ -130,10 +136,11 @@ fn print_page(
     page: usize,
     rotation: Rotation,
     dpi: u32,
+    max_edge: u32,
 ) -> Result<PageBitmap> {
     let sizes = engine.measure(page, 1)?;
     let size = rotation.size(*sizes.first().context("无法读取打印页面尺寸")?);
-    let scale = dpi as f64 / 72.;
+    let scale = (dpi as f64 / 72.).min(max_edge as f64 / size.w.max(size.h));
     // Like thumbnails, printed pages need no text hit map.
     let (mut spec, _) = RenderSpec::fit(page, size.w * scale, size.h * scale, MAX_PAGE_BYTES, true);
     spec.rotation = rotation;
@@ -152,10 +159,13 @@ impl Worker {
                     session,
                     page,
                     rotation,
+                    max_edge,
                     reply,
                 } => {
                     let result = match printable {
-                        Some((id, dpi)) if id == session => print_page(engine, page, rotation, dpi),
+                        Some((id, dpi)) if id == session => {
+                            print_page(engine, page, rotation, dpi, max_edge)
+                        }
                         _ => Err(anyhow::anyhow!("文档已切换或不允许打印")),
                     };
                     let _ = reply.send(result);
