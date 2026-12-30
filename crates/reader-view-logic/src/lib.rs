@@ -9,7 +9,9 @@ use std::{ops::Range, sync::Arc};
 
 mod scrollbar;
 mod selection;
+mod selection_region;
 pub use scrollbar::Scrollbar;
+pub use selection_region::SelectionRegion;
 mod outline;
 pub use outline::Outline;
 

@@ -1,5 +1,8 @@
 use super::*;
 
+const SELECTION_FILL: u32 = 0x3696ff59;
+const SELECTION_OUTLINE: u32 = 0x0000005f;
+
 // GPUI 0.3 maps ClosedHand to the arrow on Windows. While the mouse is
 // captured, Windows also skips WM_SETCURSOR, so update the cursor directly.
 #[cfg(windows)]
@@ -176,12 +179,6 @@ impl Reader {
         // Paint all text overlays in a single pass, with no layout node per hit.
         let mut marks = Vec::new();
         let rotation = v.rotation(page);
-        let mut mark = |rect, color| {
-            let rect = rotation.highlight(rect);
-            if r.y + rect.bottom * r.h >= 0. && r.y + rect.top * r.h <= v.height {
-                marks.push((rect, color));
-            }
-        };
         let start = self.find.matches.partition_point(|m| m.page < page);
         for (i, hit) in self
             .find
@@ -197,20 +194,21 @@ impl Reader {
                 0xffdf0068
             };
             for &rect in &hit.boxes {
-                mark(rect, color);
+                let rect = rotation.highlight(rect);
+                if r.y + rect.bottom * r.h >= 0. && r.y + rect.top * r.h <= v.height {
+                    marks.push((rect, color));
+                }
             }
         }
         let boxes = self
             .preview
             .as_ref()
             .map_or(&self.selection.boxes, |p| &p.boxes);
-        for &rect in boxes.iter().filter(|r| r.page == page) {
-            mark(rect, 0x3696ff59);
-        }
-        if !marks.is_empty() {
+        let selection = v.selection_region(page, boxes, self.dpi);
+        if !marks.is_empty() || !selection.fill.is_empty() {
             #[cfg(feature = "ui-test")]
             let trace = ((self.preview.is_some() || self.resolved == self.revision)
-                && boxes.iter().any(|r| r.page == page)
+                && !selection.fill.is_empty()
                 && std::env::var_os("LEXORA_TEST_SELECTION").is_some())
             .then_some((self.revision, self.selection_started));
             layer = layer.child(
@@ -225,6 +223,17 @@ impl Reader {
                                 p((rect.bottom - rect.top) * r.h + 2.),
                             );
                             w.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
+                        }
+                        let page_origin = w.pixel_snap_point(bounds.origin);
+                        for (rects, color) in [
+                            (selection.fill, SELECTION_FILL),
+                            (selection.outline, SELECTION_OUTLINE),
+                        ] {
+                            for rect in rects {
+                                let origin = page_origin + point(p(rect.x), p(rect.y));
+                                let extent = size(p(rect.w), p(rect.h));
+                                w.paint_quad(fill(Bounds::new(origin, extent), rgba(color)));
+                            }
                         }
                         #[cfg(feature = "ui-test")]
                         if let Some((revision, started)) = trace {
