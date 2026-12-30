@@ -256,18 +256,6 @@ impl Reader {
                     .test_support(),
             )
             .child(history())
-            .child(
-                tool(
-                    "find",
-                    if wide { "搜索" } else { "" },
-                    "search",
-                    Action::Find,
-                    true,
-                    cx,
-                )
-                .when(self.find.visible, active)
-                .test_support(),
-            )
             .when(!compact, |d| d.child(divider()))
             .child(translate)
             .child(settings);
@@ -305,28 +293,41 @@ impl Reader {
             );
         let scale = row()
             .gap(p(gap.min(4.)))
-            .child(tool(
-                "turn-left",
-                "",
-                "rotate-ccw",
-                Action::Rotate {
-                    clockwise: false,
-                    all: false,
-                },
-                true,
-                cx,
-            ))
-            .child(tool(
-                "turn-right",
-                "",
-                "rotate-cw",
-                Action::Rotate {
-                    clockwise: true,
-                    all: false,
-                },
-                true,
-                cx,
-            ))
+            .child(
+                tool(
+                    "turn-left",
+                    "",
+                    "rotate-ccw",
+                    Action::Rotate {
+                        clockwise: false,
+                        all: false,
+                    },
+                    true,
+                    cx,
+                )
+                .test_support(),
+            )
+            .child(
+                tool(
+                    "turn-right",
+                    "",
+                    "rotate-cw",
+                    Action::Rotate {
+                        clockwise: true,
+                        all: false,
+                    },
+                    true,
+                    cx,
+                )
+                .test_support(),
+            )
+            .child(
+                tool("find", "", "search", Action::Find, true, cx)
+                    .role(Role::Button)
+                    .aria_label("搜索文档")
+                    .when(self.find.visible, active)
+                    .test_support(),
+            )
             .when(!compact, |d| d.child(divider()))
             .child(tool(
                 "minus",

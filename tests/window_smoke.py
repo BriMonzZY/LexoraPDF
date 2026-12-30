@@ -663,8 +663,8 @@ def progress():
             "save",
             sample,
             [
-                "click 819 58",
-                "click 819 58 mods=shift",
+                "click id:turn-right",
+                "click id:turn-right mods=shift",
                 "key pagedown",
                 "wait 220",
                 "click 962 58",
@@ -1050,6 +1050,7 @@ def search():
         "search",
         BOOKMARKS,
         [
+            "find id:turn-right", "find id:find",
             "key ctrl-f",
             "wait 160",
             "type 阅读",
@@ -1084,12 +1085,20 @@ def search():
             "screenshot target/search-case.png",
             "resize 650 430",
             "wait 350",
+            "find id:turn-right", "find id:find",
             "screenshot target/search-narrow.png",
             "key escape",
             "wait 300",
             "screenshot target/search-closed.png",
         ],
     )
+    replies = (TARGET / "search.jsonl").read_text(encoding="utf8").splitlines()
+    elements = [r["elements"][0] for r in map(json.loads, replies) if "elements" in r]
+    for rotate, find in (elements[:2], elements[2:]):
+        assert find["visible"] and find["label"] == "搜索文档"
+        a, b = rotate["bounds"], find["bounds"]
+        assert a["y"] == b["y"] and 0 <= b["x"] - a["x"] - a["width"] <= 6
+        assert abs(b["width"] - a["width"]) < 1
     assert "search_done=2 pages=4 errors=0 case=false" in trace
     assert "rotation=R90 page=2 all=false" in trace
     assert "rotation=R0 page=2 all=false" in trace
@@ -1112,13 +1121,13 @@ def search():
         "turns",
         BOOKMARKS,
         [
-            "click 819 58 mods=shift",
+            "click id:turn-right mods=shift",
             "wait 550",
             # The same two endpoints as smoke(), turned around the page centre.
             "drag 906 169 to 874 257 duration=240",
             "wait 300",
             "screenshot target/rotated-selection.png",
-            "click 780 58",
+            "click id:turn-left",
             "wait 350",
             "screenshot target/turned-back.png",
             "click id:find",
