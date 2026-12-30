@@ -1,6 +1,7 @@
 //! The entire lifetime of the PDFium library, document and borrowed page
 //! handles is nested within run(). Only owned data leave it.
 mod bookmarks;
+mod fingerprint;
 mod selection;
 
 use anyhow::{Context, Result, ensure};
@@ -10,12 +11,7 @@ use reader_core::{
     Bookmark, Destination, Highlight, PageBitmap, PageOffset, PageSize, RenderSpec, Rotation,
     SearchMatch, Selection, SelectionRequest,
 };
-use sha2::{Digest, Sha256};
-use std::{
-    fs::File,
-    io::{Read, Seek},
-    path::Path,
-};
+use std::{fs::File, path::Path};
 
 pub fn run(worker: Worker) -> Result<()> {
     let path = std::env::current_exe()?.with_file_name("pdfium.dll");
@@ -98,37 +94,11 @@ fn highlights(
     Ok(boxes)
 }
 
-// Run on the document thread, after PDFium has accepted the password.
-// The duplicate handle points at exactly the file PDFium opened. PDFium
-// seeks explicitly before each block read, and there are no simultaneous I/Os.
-fn fingerprint(mut file: File, before: std::fs::Metadata) -> Result<[u8; 32]> {
-    file.rewind()?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0; 256 * 1024];
-    let mut bytes = 0;
-    while bytes < before.len() {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-        bytes += n as u64;
-    }
-    let after = file.metadata()?;
-    ensure!(
-        bytes == before.len()
-            && before.len() == after.len()
-            && before.modified()? == after.modified()?,
-        "读取期间文件已变化"
-    );
-    Ok(hash.finalize().into())
-}
-
 impl DocumentEngine for Engine<'_> {
     fn open(&mut self, path: &Path, password: Option<&str>) -> Result<Document, OpenError> {
         let source = File::open(path)
             .map_err(|_| OpenError::Failed("无法读取文件，请检查路径和访问权限。".into()))?;
-        let identity = source.try_clone().ok().zip(source.metadata().ok());
+        let identity = fingerprint::Source::capture(&source);
         let doc = self
             .pdfium
             .load_pdf_from_reader(source, password)
@@ -151,11 +121,10 @@ impl DocumentEngine for Engine<'_> {
             self.close();
             OpenError::Failed(e.to_string())
         })?;
-        let doc_hash = identity.and_then(|(file, before)| fingerprint(file, before).ok());
         Ok(Document {
             count,
             first,
-            doc_hash,
+            fingerprint: identity.and_then(fingerprint::Source::identify),
         })
     }
 

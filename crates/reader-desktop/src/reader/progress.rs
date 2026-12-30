@@ -1,10 +1,12 @@
 use super::*;
 use reader_app::Document;
+use reader_app::history::HashFile;
 use reader_core::ReadingProgress;
 use std::time::Duration;
 
 pub(super) struct Tracker {
     pub(super) id: i64,
+    pending_hash: Option<HashFile>,
     last: ReadingProgress,
     pending: bool,
     pub(super) failed: bool,
@@ -20,7 +22,8 @@ impl Reader {
         // accept input there while waiting for a saved location.
         self.pending_view = Some(Layout::new(doc.count, &doc.first, width, height));
         let session = self.session;
-        let reply = self.history.store.record(path, doc.doc_hash, doc.count);
+        let identified = doc.fingerprint.is_some();
+        let reply = self.history.store.record(path, doc.fingerprint, doc.count);
         cx.spawn_in(w, async move |weak, cx| {
             let result = reply.await;
             let _ = weak.update_in(cx, |s, w, cx| {
@@ -33,7 +36,7 @@ impl Reader {
                 let (width, height) = s.dimensions(w);
                 view.resize(width, height);
                 if let Ok(record) = result
-                    && doc.doc_hash.is_some()
+                    && identified
                 {
                     if let Some(saved) = record.progress {
                         view.restore(saved);
@@ -42,6 +45,7 @@ impl Reader {
                     }
                     s.progress = Some(Tracker {
                         id: record.id,
+                        pending_hash: record.pending_hash,
                         last: view.progress(),
                         pending: false,
                         failed: false,
@@ -84,7 +88,11 @@ impl Reader {
                 #[cfg(feature = "ui-test")]
                 trace("checkpoint", view);
                 tracker.last = current.clone();
-                Some(s.history.store.save(tracker.id, current))
+                Some(
+                    s.history
+                        .store
+                        .save(tracker.id, current, tracker.pending_hash.clone()),
+                )
             }) else {
                 return;
             };
@@ -95,6 +103,9 @@ impl Reader {
                 {
                     tracker.pending = false;
                     tracker.failed = failed;
+                    if !failed {
+                        tracker.pending_hash = None;
+                    }
                     cx.notify();
                 }
             });
@@ -109,7 +120,11 @@ impl Reader {
                 #[cfg(feature = "ui-test")]
                 trace("final_save", view);
                 // Enqueue synchronously. The storage thread drains before main exits.
-                drop(self.history.store.save(tracker.id, current));
+                drop(
+                    self.history
+                        .store
+                        .save(tracker.id, current, tracker.pending_hash),
+                );
             }
         }
     }

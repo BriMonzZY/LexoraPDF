@@ -24,7 +24,7 @@ pub struct OpenFile {
 pub struct Document {
     pub count: usize,
     pub first: Vec<PageSize>,
-    pub doc_hash: Option<[u8; 32]>,
+    pub fingerprint: Option<history::Fingerprint>,
 }
 
 pub const MATCH_LIMIT: usize = 50_000;

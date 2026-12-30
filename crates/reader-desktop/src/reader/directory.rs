@@ -339,15 +339,21 @@ mod tests {
         fn record(
             &mut self,
             _: PathBuf,
-            _: Option<[u8; 32]>,
+            _: Option<reader_app::history::Fingerprint>,
             _: usize,
         ) -> Result<reader_app::history::Recorded> {
             Ok(reader_app::history::Recorded {
                 id: 1,
                 progress: None,
+                pending_hash: None,
             })
         }
-        fn save(&mut self, _: i64, _: reader_core::ReadingProgress) -> Result<()> {
+        fn save(
+            &mut self,
+            _: i64,
+            _: reader_core::ReadingProgress,
+            _: Option<reader_app::history::HashFile>,
+        ) -> Result<()> {
             Ok(())
         }
     }

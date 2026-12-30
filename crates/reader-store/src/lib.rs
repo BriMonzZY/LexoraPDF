@@ -1,6 +1,6 @@
 //! Local reading history. The SQLite connection stays on the storage thread.
 use anyhow::{Context, Result, ensure};
-use reader_app::history::{Command, Entry, HistoryStore, Recorded};
+use reader_app::history::{Command, Entry, Fingerprint, HashFile, HistoryStore, Recorded};
 use reader_app::settings::{
     DEFAULT_FONT_SIZE, DEFAULT_PROMPT, Profile, StoredProfile, valid_font_size,
 };
@@ -57,7 +57,7 @@ impl Store {
         // Serialize the version check with the migration on concurrent startup.
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version <= 5, "历史数据库版本过高");
+        ensure!(version <= 6, "历史数据库版本过高");
         if version == 0 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS recent_files (
@@ -108,6 +108,13 @@ impl Store {
                  PRAGMA user_version = 5;",
             )?;
         }
+        if version < 6 {
+            tx.execute_batch(
+                "ALTER TABLE recent_files ADD COLUMN file_version BLOB;
+                 ALTER TABLE recent_files ADD COLUMN probe BLOB;
+                 PRAGMA user_version = 6;",
+            )?;
+        }
         tx.commit()?;
         Ok(Self(db))
     }
@@ -120,6 +127,30 @@ impl Store {
             [],
         )?;
         Ok(())
+    }
+
+    fn cached_hash(&self, path: &str, version: &[u8; 32]) -> Result<Option<[u8; 32]>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT doc_hash FROM recent_files
+             WHERE path = ?1 AND file_version = ?2 AND length(doc_hash) = 32",
+                params![path, version],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn may_have_progress(&self, pages: usize, probe: &[u8; 32]) -> Result<bool> {
+        // Old rows have no probe. They must still be checked by full hash.
+        Ok(self.0.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM documents JOIN recent_files USING (doc_hash)
+                 WHERE page_count = ?1 AND (probe IS NULL OR probe = ?2)
+             )",
+            params![pages as i64, probe],
+            |row| row.get(0),
+        )?)
     }
 
     fn load(db: &Connection, hash: &[u8; 32], pages: usize) -> Result<Option<ReadingProgress>> {
@@ -215,14 +246,47 @@ impl HistoryStore for Store {
         Ok(old)
     }
 
-    fn record(&mut self, path: PathBuf, hash: Option<[u8; 32]>, pages: usize) -> Result<Recorded> {
+    fn record(
+        &mut self,
+        path: PathBuf,
+        fingerprint: Option<Fingerprint>,
+        pages: usize,
+    ) -> Result<Recorded> {
         let path = std::path::absolute(path)?;
+        let path = path.to_str().context("文件路径无法编码")?;
+        let mut file_version = None;
+        let mut probe = None;
+        let mut pending_hash = None;
+        // Never hold a SQLite transaction across a file scan. Only a verified
+        // full hash may restore progress, including for copies and v5 records.
+        let hash = match fingerprint {
+            None => None,
+            Some(Fingerprint::Known(hash)) => Some(hash),
+            Some(Fingerprint::Large {
+                version,
+                probe: sample,
+                hash_file,
+            }) => {
+                file_version = Some(version);
+                probe = Some(sample);
+                if let Some(hash) = self.cached_hash(path, &version)? {
+                    Some(hash)
+                } else if self.may_have_progress(pages, &sample)? {
+                    Some(hash_file()?)
+                } else {
+                    // No position to restore. Reading without moving never
+                    // needs a full scan. The first save will attach the hash.
+                    pending_hash = Some(hash_file);
+                    None
+                }
+            }
+        };
         let tx = self.0.transaction()?;
         // A new id protects a reopened file from stale deletes and saves.
         tx.execute(
-            "INSERT OR REPLACE INTO recent_files (path, opened_at, doc_hash)
-             VALUES (?1, unixepoch(), ?2)",
-            params![path.to_str().context("文件路径无法编码")?, hash],
+            "INSERT OR REPLACE INTO recent_files (path, opened_at, doc_hash, file_version, probe)
+             VALUES (?1, unixepoch(), ?2, ?3, ?4)",
+            params![path, hash, file_version, probe],
         )?;
         let id = tx.last_insert_rowid();
         Self::forget_unreferenced(&tx)?;
@@ -231,12 +295,33 @@ impl HistoryStore for Store {
             None => None,
         };
         tx.commit()?;
-        Ok(Recorded { id, progress })
+        Ok(Recorded {
+            id,
+            progress,
+            pending_hash,
+        })
     }
 
-    fn save(&mut self, id: i64, progress: ReadingProgress) -> Result<()> {
+    fn save(
+        &mut self,
+        id: i64,
+        progress: ReadingProgress,
+        pending_hash: Option<HashFile>,
+    ) -> Result<()> {
         let count = progress.rotations.len();
         ensure!(progress.valid_for(count), "阅读进度无效");
+        // Closing can enqueue another save while the first is still in flight.
+        // Check its id first, then guard the update again after the slow read.
+        let new_hash = if let Some(hash_file) = pending_hash
+            && self.0.query_row(
+                "SELECT EXISTS (SELECT 1 FROM recent_files WHERE id = ?1 AND doc_hash IS NULL)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )? {
+            Some(hash_file()?)
+        } else {
+            None
+        };
         // NULL zoom means fit to the current window. One byte per page
         // stores only user turns, never the /Rotate embedded in the PDF.
         let zoom = match progress.zoom {
@@ -244,8 +329,16 @@ impl HistoryStore for Store {
             Zoom::Scale(factor) => Some(factor),
         };
         let turns: Vec<_> = progress.rotations.iter().map(|&r| r as u8).collect();
+        // Publish the digest and its first position together.
+        let tx = self.0.transaction()?;
+        if let Some(hash) = new_hash {
+            tx.execute(
+                "UPDATE recent_files SET doc_hash = ?2 WHERE id = ?1 AND doc_hash IS NULL",
+                params![id, hash],
+            )?;
+        }
         // A deleted record must not be recreated by autosave or window close.
-        self.0.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO documents
              (doc_hash, page_count, page, center_x, top_offset, zoom, rotations)
              SELECT doc_hash, ?2, ?3, ?4, ?5, ?6, ?7 FROM recent_files
@@ -260,6 +353,7 @@ impl HistoryStore for Store {
                 turns
             ],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -301,6 +395,14 @@ impl HistoryStore for Store {
 mod tests {
     use super::*;
     use reader_app::history::History;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+
+    fn known(hash: [u8; 32]) -> Option<Fingerprint> {
+        Some(Fingerprint::Known(hash))
+    }
 
     fn position(zoom: Zoom) -> ReadingProgress {
         ReadingProgress {
@@ -312,11 +414,103 @@ mod tests {
         }
     }
 
+    fn large(version: u8, probe: u8, digest: u8, scans: &Arc<AtomicUsize>) -> Option<Fingerprint> {
+        let scans = scans.clone();
+        Some(Fingerprint::Large {
+            version: [version; 32],
+            probe: [probe; 32],
+            hash_file: Arc::new(move || {
+                scans.fetch_add(1, Relaxed);
+                Ok([digest; 32])
+            }),
+        })
+    }
+
+    #[test]
+    fn large_files_skip_scans_on_open_and_reuse_only_verified_versions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(HISTORY_DB);
+        let mut store = Store::init(Connection::open(&db)?)?;
+        let scans = Arc::new(AtomicUsize::new(0));
+        let first = store.record("a.pdf".into(), large(1, 7, 8, &scans), 4)?;
+        assert_eq!(scans.load(Relaxed), 0);
+        assert!(first.progress.is_none() && first.pending_hash.is_some());
+        let saved = position(Zoom::Width);
+        store.save(
+            first.id,
+            position(Zoom::Scale(2.)),
+            first.pending_hash.clone(),
+        )?;
+        store.save(first.id, saved.clone(), first.pending_hash)?;
+        assert_eq!(scans.load(Relaxed), 1);
+        assert_eq!(Store::load(&store.0, &[8; 32], 4)?, Some(saved.clone()));
+        drop(store);
+
+        let mut store = Store::init(Connection::open(db)?)?;
+        let same = store.record("a.pdf".into(), large(1, 7, 8, &scans), 4)?;
+        assert_eq!(same.progress, Some(saved.clone()));
+        assert!(same.pending_hash.is_none());
+        assert_eq!(scans.load(Relaxed), 1);
+        let copy = store.record("b.pdf".into(), large(2, 7, 8, &scans), 4)?;
+        assert_eq!(copy.progress, Some(saved));
+        assert_eq!(scans.load(Relaxed), 2);
+
+        // Identical sampled bytes, different version and full content.
+        let replaced = store.record("a.pdf".into(), large(3, 7, 9, &scans), 4)?;
+        assert!(replaced.progress.is_none());
+        assert_eq!(scans.load(Relaxed), 3);
+        let unrelated = store.record("c.pdf".into(), large(4, 6, 5, &scans), 4)?;
+        store.execute(Command::Remove(unrelated.id))?;
+        store.save(unrelated.id, position(Zoom::Width), unrelated.pending_hash)?;
+        assert_eq!(scans.load(Relaxed), 3);
+        assert!(Store::load(&store.0, &[5; 32], 4)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn upgrade_verifies_old_hash_once_before_resuming() -> Result<()> {
+        let mut old = Store::init(Connection::open_in_memory()?)?;
+        let saved = position(Zoom::Scale(1.44));
+        let id = old.record("legacy.pdf".into(), known([4; 32]), 4)?.id;
+        old.save(id, saved.clone(), None)?;
+        old.0.execute_batch(
+            "ALTER TABLE recent_files DROP COLUMN file_version;
+             ALTER TABLE recent_files DROP COLUMN probe;
+             PRAGMA user_version = 5;",
+        )?;
+        let mut store = Store::init(old.0)?;
+        let scans = Arc::new(AtomicUsize::new(0));
+        for _ in 0..2 {
+            let record = store.record("legacy.pdf".into(), large(1, 2, 4, &scans), 4)?;
+            assert_eq!(record.progress.as_ref(), Some(&saved));
+            assert_eq!(scans.load(Relaxed), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_or_superseded_scan_cannot_bind_the_wrong_content() -> Result<()> {
+        let mut store = Store::init(Connection::open_in_memory()?)?;
+        let scans = Arc::new(AtomicUsize::new(0));
+        let old = store.record("a.pdf".into(), large(1, 1, 1, &scans), 4)?;
+        let now = store.record("a.pdf".into(), large(2, 2, 2, &scans), 4)?;
+        let p = position(Zoom::Width);
+        store.save(old.id, p.clone(), old.pending_hash)?;
+        assert_eq!(scans.load(Relaxed), 0);
+        let changed: HashFile = Arc::new(|| anyhow::bail!("changed"));
+        assert!(store.save(now.id, p.clone(), Some(changed)).is_err());
+        assert!(store.execute(Command::List)?[0].progress.is_none());
+        store.save(now.id, p.clone(), now.pending_hash)?;
+        assert_eq!(Store::load(&store.0, &[2; 32], 4)?, Some(p));
+        Ok(())
+    }
+
     #[test]
     fn v3_upgrade_supplies_default_prompt_and_preserves_profile() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
-            "CREATE TABLE profiles (
+            "CREATE TABLE recent_files (id INTEGER PRIMARY KEY);
+             CREATE TABLE profiles (
                 profile_id INTEGER PRIMARY KEY, base_url TEXT NOT NULL, model TEXT NOT NULL,
                 source TEXT NOT NULL, target TEXT NOT NULL, credential_ref TEXT
              ) STRICT;
@@ -346,7 +540,8 @@ mod tests {
     fn v4_upgrade_supplies_default_font_size_and_clamps_invalid_values() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
-            "CREATE TABLE profiles (
+            "CREATE TABLE recent_files (id INTEGER PRIMARY KEY);
+             CREATE TABLE profiles (
                 profile_id INTEGER PRIMARY KEY, base_url TEXT NOT NULL, model TEXT NOT NULL,
                 source TEXT NOT NULL, target TEXT NOT NULL, credential_ref TEXT, prompt TEXT
              ) STRICT;
@@ -400,9 +595,9 @@ mod tests {
         let mut legacy = Store::init(Connection::open(old.join(HISTORY_DB))?)?;
         legacy.0.pragma_update(None, "journal_mode", "WAL")?;
         let hash = [5; 32];
-        let id = legacy.record("示例.pdf".into(), Some(hash), 4)?.id;
+        let id = legacy.record("示例.pdf".into(), known(hash), 4)?.id;
         let p = position(Zoom::Scale(1.44));
-        legacy.save(id, p.clone())?;
+        legacy.save(id, p.clone(), None)?;
 
         let mut migrated = open_in(tmp.path())?;
         assert!(tmp.path().join("LexoraPDF").join(HISTORY_DB).is_file());
@@ -443,24 +638,24 @@ mod tests {
             store.execute(Command::List)?[0].path,
             PathBuf::from("old.pdf")
         );
-        let hash = Some([7; 32]);
-        let a = store.record("甲.pdf".into(), hash, 4)?;
+        let hash = [7; 32];
+        let a = store.record("甲.pdf".into(), known(hash), 4)?;
         assert!(a.progress.is_none());
-        store.save(a.id, position(Zoom::Scale(1.44)))?;
+        store.save(a.id, position(Zoom::Scale(1.44)), None)?;
         drop(store);
         let mut store = Store::init(Connection::open(&path)?)?;
-        let b = store.record("乙.pdf".into(), hash, 4)?;
+        let b = store.record("乙.pdf".into(), known(hash), 4)?;
         assert_eq!(b.progress, Some(position(Zoom::Scale(1.44))));
         assert_eq!(store.execute(Command::List)?[0].progress, Some((2, 4)));
-        store.save(b.id, position(Zoom::Width))?;
+        store.save(b.id, position(Zoom::Width), None)?;
         assert!(
             store
-                .record("乙.pdf".into(), Some([1; 32]), 4)?
+                .record("乙.pdf".into(), known([1; 32]), 4)?
                 .progress
                 .is_none()
         );
         assert_eq!(
-            store.record("甲.pdf".into(), hash, 4)?.progress,
+            store.record("甲.pdf".into(), known(hash), 4)?.progress,
             Some(position(Zoom::Width))
         );
         Ok(())
@@ -470,20 +665,20 @@ mod tests {
     fn stale_writes_cannot_restore_forgotten_progress() -> Result<()> {
         let mut store = Store::init(Connection::open_in_memory()?)?;
         let hash = [4; 32];
-        let a = store.record("a.pdf".into(), Some(hash), 4)?;
-        let b = store.record("b.pdf".into(), Some(hash), 4)?;
-        store.save(a.id, position(Zoom::Width))?;
+        let a = store.record("a.pdf".into(), known(hash), 4)?;
+        let b = store.record("b.pdf".into(), known(hash), 4)?;
+        store.save(a.id, position(Zoom::Width), None)?;
         store.execute(Command::Remove(a.id))?;
-        store.save(a.id, position(Zoom::Scale(2.)))?;
+        store.save(a.id, position(Zoom::Scale(2.)), None)?;
         assert_eq!(
             Store::load(&store.0, &hash, 4)?,
             Some(position(Zoom::Width))
         );
         store.execute(Command::ClearThrough(b.id))?;
-        store.save(b.id, position(Zoom::Width))?;
+        store.save(b.id, position(Zoom::Width), None)?;
         assert!(
             store
-                .record("b.pdf".into(), Some(hash), 4)?
+                .record("b.pdf".into(), known(hash), 4)?
                 .progress
                 .is_none()
         );
@@ -494,8 +689,8 @@ mod tests {
     fn invalid_or_mismatched_rows_do_not_block_opening() -> Result<()> {
         let mut store = Store::init(Connection::open_in_memory()?)?;
         let hash = [9; 32];
-        let a = store.record("a.pdf".into(), Some(hash), 4)?;
-        store.save(a.id, position(Zoom::Width))?;
+        let a = store.record("a.pdf".into(), known(hash), 4)?;
+        store.save(a.id, position(Zoom::Width), None)?;
         assert!(Store::load(&store.0, &hash, 5)?.is_none());
         for sql in [
             "UPDATE documents SET page = -1",
@@ -503,7 +698,7 @@ mod tests {
             "UPDATE documents SET rotations = X'00030902'",
             "UPDATE documents SET rotations = X'01'",
         ] {
-            store.save(a.id, position(Zoom::Width))?;
+            store.save(a.id, position(Zoom::Width), None)?;
             store.0.execute(sql, [])?;
             assert!(Store::load(&store.0, &hash, 4)?.is_none());
         }
@@ -515,9 +710,9 @@ mod tests {
         let mut store = Store::init(Connection::open_in_memory()?)?;
         let a = std::path::absolute("第一章/笔记.pdf")?;
         let b = std::path::absolute("第二章/笔记.pdf")?;
-        let first = store.record(a.clone(), Some([1; 32]), 4)?.id;
-        store.record(b.clone(), Some([2; 32]), 4)?;
-        store.record(a.clone(), Some([1; 32]), 4)?;
+        let first = store.record(a.clone(), known([1; 32]), 4)?.id;
+        store.record(b.clone(), known([2; 32]), 4)?;
+        store.record(a.clone(), known([1; 32]), 4)?;
         let rows = store.execute(Command::List)?;
         assert_eq!(rows.len(), 2);
         assert_eq!((&rows[0].path, &rows[1].path), (&a, &b));
@@ -535,14 +730,14 @@ mod tests {
         let path = tmp.path().join("history.sqlite3");
         let db = path.clone();
         let (history, thread) = History::start(move || Store::init(Connection::open(&db)?));
-        drop(history.record("文档.pdf".into(), Some([1; 32]), 4));
-        drop(history.record("sample.pdf".into(), Some([2; 32]), 4));
+        drop(history.record("文档.pdf".into(), known([1; 32]), 4));
+        drop(history.record("sample.pdf".into(), known([2; 32]), 4));
         drop(history);
         thread.join().unwrap();
         let mut store = Store::init(Connection::open(path)?)?;
         let rows = store.execute(Command::List)?;
         assert_eq!(rows.len(), 2);
-        store.record("文档.pdf".into(), Some([1; 32]), 4)?;
+        store.record("文档.pdf".into(), known([1; 32]), 4)?;
         let rest = store.execute(Command::ClearThrough(rows[0].id))?;
         assert_eq!(rest.len(), 1);
         assert!(store.execute(Command::ClearThrough(rest[0].id))?.is_empty());

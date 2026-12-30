@@ -10,3 +10,9 @@ reader-app.workspace = true
 anyhow.workspace = true
 pdfium-render.workspace = true
 sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile.workspace = true
