@@ -67,7 +67,7 @@ LexoraPDF/
 | 领域与视图 | `reader-core` 定义共享数据。`reader-view-logic` 只依赖领域模型和通用库，两者均可脱离窗口、PDFium 和网络运行测试。 |
 | 应用服务 | `reader-app` 依赖 `reader-core`，定义 `DocumentEngine`、`TranslationProvider`、`JobStore` 等接口。它决定下一步执行什么，不直接调用原生句柄或拼接 HTTP 请求。 |
 | 外部实现 | `reader-pdf`、`reader-ai`、`reader-store` 实现应用层接口，各自封装第三方依赖。三者通过应用层交换结果，彼此不依赖。 |
-| 程序入口 | `LexoraPDF` 在启动时注入真实实现。视图只使用应用命令、只读事件和视图逻辑。集成测试可将模型服务替换为本地模拟实现。 |
+| 程序入口 | `LexoraPDF` 在启动时注入真实实现。文档和翻译视图通过应用命令和只读事件与后台交互。更新检查在同一 Tokio 运行时调用独立的 HTTPS 客户端。集成测试可使用本地模拟服务。 |
 
 依赖统一由工作区管理。先用官方 `gpui-kit` 的组件与资源初始化窗口，再把 PDF 画布做成自定义视图。将渲染得到的像素转换为 GPUI 图像的代码留在桌面层，避免 PDF 模块依赖界面框架。
 
@@ -100,6 +100,14 @@ LexoraPDF/
 关闭文档时使视图请求失效，保存阅读位置并暂停全文任务。文档线程完成当前调用后依次释放文字页、页面和文档句柄。已经发出的请求只持有待译文本，可在后台收尾，用户可以立即打开另一份文档。退出程序时为网络收尾设定时限，超时按第六节处理。最后排空存储队列、关闭数据库，在文档线程释放 PDFium 后停止 Tokio。
 
 ## 四、阅读、缩放与原生划词
+
+### 软件设置
+
+工具栏齿轮和 Ctrl + 逗号打开[软件设置](crates/reader-desktop/src/reader/settings.rs)，默认显示[通用设置](crates/reader-desktop/src/reader/settings/general.rs)。缺少密钥时开启划词翻译，或在翻译错误浮窗点击设置，会直接进入翻译页。在左侧切换页面时保留翻译草稿，关闭设置窗口时丢弃未保存的翻译编辑。
+
+[主题](crates/reader-desktop/src/reader/theme.rs)参考 [Argus 的界面配色](https://github.com/Ray-lea/Argus/blob/2c792ae3513fa513900fd7c48dc7357c405f6bff/src-gpui/src/frontend/theme.rs)。启动时存储线程先读取 SQLite 独立表 `preferences` 的 `theme` 项，首帧按用户偏好设置 GPUI 组件和自绘控件。缺省值为跟随系统，窗口外观变化时根据偏好重新决定明暗模式。手动切换立即重绘，并通过存储队列按顺序写入，不影响翻译配置、PDF 位图或缩略图缓存。
+
+[更新检查](crates/reader-ai/src/updates.rs)参考 [Argus 的便携版更新流程](https://github.com/Ray-lea/Argus/blob/2c792ae3513fa513900fd7c48dc7357c405f6bff/docs/guide/settings/updates.md)。手动检查时，Tokio 后台任务通过独立 HTTPS 客户端访问 LexoraPDF 的 [GitHub 最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，比较发布标签与构建时的 `CARGO_PKG_VERSION`。客户端禁用重定向，限制响应大小和等待时间，不读取翻译密钥和文档数据。发现更新时，用户可点击“前往下载”打开固定的项目发布页。
 
 ### 从打开文件到显示一页
 
@@ -164,7 +172,7 @@ LexoraPDF/
 
 ### 两种翻译共享一个服务接口
 
-设置页提供 API 根地址、模型、API Key、源语言和目标语言。默认自动识别源语言，目标语言可选简体中文。首版实现 [OpenAI Chat Completions 兼容接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。例如根地址 `https://api.openai.com/v1`，适配器只追加一次 `/chat/completions`。其他认证或协议由独立适配器处理。连接测试成功后显示调用延迟，单位为毫秒。计时从后台开始调用服务到完整回复通过校验，不包含排队和界面刷新时间。
+翻译设置页提供 API 根地址、模型、API Key、源语言和目标语言。默认自动识别源语言，目标语言可选简体中文。首版实现 [OpenAI Chat Completions 兼容接口](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。例如根地址 `https://api.openai.com/v1`，适配器只追加一次 `/chat/completions`。其他认证或协议由独立适配器处理。连接测试成功后显示调用延迟，单位为毫秒。计时从后台开始调用服务到完整回复通过校验，不包含排队和界面刷新时间。
 
 当前实现中，[设置窗口](crates/reader-desktop/src/reader/settings.rs) 和 [应用配置](crates/reader-app/src/settings.rs) 分开管理草稿和已生效的配置。测试使用草稿，只提交固定的 `Hello, world!` 和当前系统提示词，不会修改已保存的配置。保存后按规范化根地址、模型、源语言、目标语言和提示词模板冻结配置；译文字号（12–32 px，默认 16 px）仅控制译文浮窗排版，不参与请求和缓存键。切换或关闭文档、修改请求配置或更新密钥会清除当前划词缓存；仅修改译文字号保留缓存并按新字号重排当前浮窗。凭据在提交时单独与请求配对，不参与缓存。
 

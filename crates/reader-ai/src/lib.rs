@@ -1,5 +1,6 @@
 //! Non-streaming Chat Completions. Never propagate wire errors or server messages to the UI.
 mod credentials;
+pub mod updates;
 pub use credentials::Vault;
 
 use reader_app::translation::{Failure, Input, Output, Response, TranslationProvider, Usage};

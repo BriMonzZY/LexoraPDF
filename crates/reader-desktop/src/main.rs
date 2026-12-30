@@ -1,10 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod reader;
-use gpui_kit::{
-    component::{Theme, ThemeMode, TitleBar},
-    *,
-};
+use gpui_kit::{component::TitleBar, *};
 use reader::Reader;
 use std::borrow::Cow;
 
@@ -23,6 +20,12 @@ assets::icon_assets!(
         CaseSensitive,
         Languages,
         ResizeCorner,
+        SlidersHorizontal,
+        Monitor,
+        Sun,
+        Moon,
+        RefreshCw,
+        ArrowUpRight,
         Settings
     ]
 );
@@ -49,12 +52,13 @@ fn main() {
     let (commands, updates, background) = reader_app::start(reader_pdf::run, provider);
     let (history, storage) = reader_app::history::History::start(reader_store::open);
     let preferences = reader_app::settings::Preferences::new(history.clone(), reader_ai::Vault);
+    // Read on the storage thread while GPUI starts, before painting the first frame.
+    let theme = preferences.load_theme();
     gpui_kit::application()
         .with_assets(ReaderAssets)
         .run(move |cx| {
             cx.set_app_identity(APP_NAME, APP_NAME);
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Light, None, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -76,10 +80,23 @@ fn main() {
                 window_min_size: Some(gpui_kit::size(px(650.), px(430.))),
                 ..TitleBar::window_options()
             };
-            let pending = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Reader::new(path, commands, updates, history, preferences, window, cx))
-            });
             cx.spawn(async move |cx| {
+                let theme = theme.await;
+                let pending = cx.update(|cx| {
+                    gpui_kit::open_window(options, cx, move |window, cx| {
+                        cx.new(|cx| {
+                            Reader::new(
+                                path,
+                                (commands, updates),
+                                history,
+                                preferences,
+                                theme,
+                                window,
+                                cx,
+                            )
+                        })
+                    })
+                });
                 if let Err(err) = pending.await {
                     eprintln!("无法创建窗口 {err:#}");
                     cx.update(|cx| cx.quit());

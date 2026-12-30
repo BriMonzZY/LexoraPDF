@@ -104,6 +104,7 @@ impl Directory {
 
 impl Reader {
     fn directory_header(&self, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let tab = |which, id: &'static str, glyph, title: &'static str| {
             let active = self.directory.tab == which;
             row()
@@ -114,11 +115,11 @@ impl Reader {
                 .rounded(p(5.))
                 .gap(p(4.))
                 .text_size(p(12.))
-                .text_color(rgb(MUTED))
+                .text_color(colors.muted)
                 .cursor_pointer()
                 .when(active, |d| {
-                    d.bg(rgb(0xffffff))
-                        .text_color(rgb(BLUE))
+                    d.bg(colors.surface)
+                        .text_color(colors.accent)
                         .font_weight(FontWeight::MEDIUM)
                         .shadow_sm()
                 })
@@ -126,7 +127,7 @@ impl Reader {
                     if active {
                         s
                     } else {
-                        s.bg(rgb(0xe0e9f4)).text_color(rgb(INK))
+                        s.bg(colors.hover).text_color(colors.ink)
                     }
                 })
                 .child(icon(glyph, 14.))
@@ -145,41 +146,43 @@ impl Reader {
             .px(p(7.))
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.line)
             .child(
                 row()
                     .w_full()
                     .h(p(30.))
                     .p(p(2.))
                     .rounded(p(7.))
-                    .bg(rgb(0xeaf0f6))
+                    .bg(colors.inset)
                     .child(tab(Tab::Thumbnails, "thumbnails", "layout-grid", "缩略图"))
                     .child(tab(Tab::Outline, "outline", "list-tree", "目录树")),
             )
     }
 
     pub(super) fn directory_panel(&self, v: &Layout, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let list = div()
             .relative()
             .w_full()
             .h(p(v.height - HEADER))
             .overflow_hidden();
         let list = match self.directory.tab {
-            Tab::Thumbnails => self.thumbnails(v, list),
+            Tab::Thumbnails => self.thumbnails(v, list, &colors),
             Tab::Outline => self.outline_list(v, list, cx),
         };
         column()
             .flex_shrink_0()
             .w(p(self.directory.width()))
             .h_full()
-            .bg(rgb(PAPER))
+            .bg(colors.panel)
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.line)
             .child(self.directory_header(cx))
-            .child(list.children(self.scrollbar(v, ScrollTarget::Directory)))
+            .child(list.children(self.scrollbar(v, ScrollTarget::Directory, &colors)))
     }
 
     fn outline_list(&self, v: &Layout, mut list: Div, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let d = &self.directory;
         let Some(tree) = d.tree.as_ref().filter(|t| !t.visible().is_empty()) else {
             let msg = d.error.as_deref().unwrap_or(if d.tree.is_none() {
@@ -194,7 +197,7 @@ impl Reader {
                     .justify_center()
                     .gap(p(10.))
                     .text_size(p(13.))
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .child(icon("book-open", 27.))
                     .child(msg.to_owned()),
             );
@@ -210,6 +213,7 @@ impl Reader {
     }
 
     fn outline_row(&self, tree: &Outline, id: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = palette(cx);
         let entry = tree.entry(id);
         let open = tree.branch(id);
         let selected = tree.selected() == Some(id);
@@ -227,11 +231,15 @@ impl Reader {
             .flex_shrink_0()
             .size(p(24.))
             .rounded(p(5.))
-            .text_color(rgb(if selected { BLUE } else { MUTED }));
+            .text_color(if selected {
+                colors.accent
+            } else {
+                colors.muted
+            });
         let marker = if let Some(expanded) = open {
             marker
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xdce9f7)))
+                .hover(move |s| s.bg(colors.pressed))
                 .child(icon(
                     if expanded {
                         "chevron-down"
@@ -259,7 +267,11 @@ impl Reader {
                     div()
                         .flex_shrink_0()
                         .text_size(p(12.))
-                        .text_color(rgb(if selected { BLUE } else { MUTED }))
+                        .text_color(if selected {
+                            colors.accent
+                        } else {
+                            colors.muted
+                        })
                         .child((dest.page + 1).to_string()),
                 )
             })
@@ -280,10 +292,12 @@ impl Reader {
             .rounded(p(5.))
             .text_size(p(13.))
             .when(entry.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .when(!enabled, |d| d.text_color(rgb(MUTED)))
-            .when(selected, |d| d.bg(rgb(0xe1effe)).text_color(rgb(BLUE)))
+            .when(!enabled, |d| d.text_color(colors.muted))
+            .when(selected, |d| {
+                d.bg(colors.selected).text_color(colors.accent)
+            })
             .when(enabled, |d| {
-                d.hover(move |s| if selected { s } else { s.bg(rgb(0xeaf2fa)) })
+                d.hover(move |s| if selected { s } else { s.bg(colors.hover) })
             })
             .child(marker)
             .child(label)
@@ -321,6 +335,12 @@ mod tests {
 
     struct NoopStore;
     impl reader_app::history::HistoryStore for NoopStore {
+        fn theme(&mut self) -> Result<reader_app::settings::ThemePreference> {
+            Ok(Default::default())
+        }
+        fn save_theme(&mut self, _: reader_app::settings::ThemePreference) -> Result<()> {
+            Ok(())
+        }
         fn profile(&mut self) -> Result<Option<reader_app::settings::StoredProfile>> {
             Ok(None)
         }
@@ -440,8 +460,15 @@ mod tests {
             };
             cx.open_window(options, move |window, cx| {
                 cx.new(|cx| {
-                    let mut reader =
-                        Reader::new(None, commands, updates, history, preferences, window, cx);
+                    let mut reader = Reader::new(
+                        None,
+                        (commands, updates),
+                        history,
+                        preferences,
+                        Ok(Default::default()),
+                        window,
+                        cx,
+                    );
                     let page = PageSize { w: 612., h: 792. };
                     let view = Layout::new(20, &[page; 20], 862., 687.);
                     let dest = |page| {

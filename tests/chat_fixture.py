@@ -78,6 +78,18 @@ class Chat(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.server.update_calls.append((
+            self.path, "Authorization" in self.headers,
+            self.headers.get("User-Agent"), self.headers.get("Accept"),
+        ))
+        if not self.server.releases:
+            self.respond(404, {})
+            return
+        status, release = self.server.releases.pop(0)
+        time.sleep(0.4)
+        self.respond(status, release)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         authorized = self.headers.get("Authorization") == "Bearer " + TOKEN
@@ -120,6 +132,8 @@ def local_chat(*, slow_first=False, delay=True, reply=None):
         tls, root = certificates(Path(temp))
         with ThreadingHTTPServer(("127.0.0.1", 0), Chat) as server:
             server.calls = []
+            server.releases = []
+            server.update_calls = []
             server.reply = reply
             server.delay = delay
             server.slow_first = slow_first

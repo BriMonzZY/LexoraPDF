@@ -17,6 +17,7 @@ pub(super) enum Action {
     Print { current: bool },
     History,
     Settings,
+    TranslationSettings,
     Find,
     CloseFind,
     MatchCase,
@@ -122,7 +123,8 @@ impl Reader {
             Open => self.choose(w, cx),
             Print { current } => self.print_document(current, w, cx),
             History => self.toggle_history(w, cx),
-            Settings => self.open_settings(false, w, cx),
+            Settings => self.open_settings(settings::Page::General, false, w, cx),
+            TranslationSettings => self.open_settings(settings::Page::Translation, false, w, cx),
             Find => self.find.show(w, cx),
             CloseFind => self.find.close(w, cx),
             MatchCase => {

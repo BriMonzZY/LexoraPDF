@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use reader_app::history::{Command, Entry, Fingerprint, HashFile, HistoryStore, Recorded};
 use reader_app::settings::{
-    DEFAULT_FONT_SIZE, DEFAULT_PROMPT, Profile, StoredProfile, valid_font_size,
+    DEFAULT_FONT_SIZE, DEFAULT_PROMPT, Profile, StoredProfile, ThemePreference, valid_font_size,
 };
 use reader_core::{ReadingProgress, Rotation, Zoom};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -115,6 +115,13 @@ impl Store {
                  PRAGMA user_version = 6;",
             )?;
         }
+        // Independent preferences are additive. Older readers can still open the v6 history.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS preferences (
+                name TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+             ) STRICT;",
+        )?;
         tx.commit()?;
         Ok(Self(db))
     }
@@ -186,6 +193,35 @@ impl Store {
 }
 
 impl HistoryStore for Store {
+    fn theme(&mut self) -> Result<ThemePreference> {
+        let value: Option<String> = self
+            .0
+            .query_row(
+                "SELECT value FROM preferences WHERE name = 'theme'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(match value.as_deref() {
+            Some("light") => ThemePreference::Light,
+            Some("dark") => ThemePreference::Dark,
+            _ => ThemePreference::System,
+        })
+    }
+
+    fn save_theme(&mut self, theme: ThemePreference) -> Result<()> {
+        let value = match theme {
+            ThemePreference::System => "system",
+            ThemePreference::Light => "light",
+            ThemePreference::Dark => "dark",
+        };
+        self.0.execute(
+            "INSERT OR REPLACE INTO preferences (name, value) VALUES ('theme', ?1)",
+            [value],
+        )?;
+        Ok(())
+    }
+
     fn profile(&mut self) -> Result<Option<StoredProfile>> {
         Ok(self
             .0
@@ -559,6 +595,30 @@ mod tests {
                 .execute("UPDATE profiles SET font_size = ?1", [bad])?;
             assert_eq!(store.profile()?.unwrap().font_size, DEFAULT_FONT_SIZE);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn theme_survives_restart_and_history_clear_without_a_profile() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = open_in(tmp.path())?;
+        assert_eq!(store.theme()?, ThemePreference::System);
+        for theme in [
+            ThemePreference::Dark,
+            ThemePreference::Light,
+            ThemePreference::System,
+        ] {
+            store.save_theme(theme)?;
+            store.execute(Command::ClearThrough(i64::MAX))?;
+            drop(store);
+            store = open_in(tmp.path())?;
+            assert_eq!(store.theme()?, theme);
+            assert!(store.profile()?.is_none());
+        }
+        store
+            .0
+            .execute("UPDATE preferences SET value = 'unknown'", [])?;
+        assert_eq!(store.theme()?, ThemePreference::System);
         Ok(())
     }
 

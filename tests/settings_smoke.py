@@ -4,14 +4,15 @@ import json
 import re
 import sqlite3
 import tempfile
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
 from chat_fixture import MODEL, TOKEN, assert_request, local_chat
-from window_smoke import BOOKMARKS, TARGET, run
+from window_smoke import BOOKMARKS, ROOT, TARGET, run
 
 DRAW = "drag 310 371 to 700 403"
-OPEN = "click id:translation-settings"
+OPEN = ["click id:settings", "click id:translation-settings"]
 SAVE = "click id:save-settings"
 TEST = "click id:test-connection"
 NOTICE = "find id:settings-notice"
@@ -42,7 +43,11 @@ def check(profile, service):
             commands,
             user_dir=profile,
             expect_pdf=bool(doc),
-            options={"LEXORA_TEST_CLIPBOARD": "1", **service.env},
+            options={
+                "LEXORA_TEST_CLIPBOARD": "1",
+                "LEXORA_TEST_UPDATE_PORT": str(service.server_port),
+                **service.env,
+            },
         )
         raw = (TARGET / f"{name}.jsonl").read_text(encoding="utf8")
         assert TOKEN not in trace + raw and "private-diagnostic" not in trace + raw
@@ -58,6 +63,58 @@ def check(profile, service):
             return db.execute(
                 "SELECT base_url,model,source,target,credential_ref,prompt,font_size FROM profiles"
             ).fetchone()
+
+    def theme():
+        with closing(sqlite3.connect(database)) as db:
+            return db.execute("SELECT value FROM preferences WHERE name='theme'").fetchone()[0]
+
+    # The main entrance and keyboard shortcut open general settings without any credentials.
+    _, found = scenario("settings-general", [
+        "find id:settings", "click id:settings", "find id:settings-panel",
+        "find id:general-settings", "find id:theme-system", "find id:api-key",
+        "click id:theme-light", "find id:theme-light", WAIT,
+        "screenshot target/settings-light.png", "click id:close-settings",
+        "screenshot target/reader-light.png", "key ctrl-,", "find id:general-settings",
+        "click id:translation-settings", *fill("model", "unsaved-model"),
+        "click id:general-settings", "click id:theme-dark", "find id:theme-dark",
+        WAIT, "screenshot target/settings-dark.png", "click id:translation-settings",
+        "find id:model", "screenshot target/settings-translation-dark.png",
+        "click id:cancel-settings", WAIT, "screenshot target/reader-dark.png",
+    ])
+    assert found[0][0]["label"] == found[1][0]["label"] == "软件设置"
+    assert found[2][0]["selected"] and found[3][0]["checked"] and not found[4]
+    assert found[5][0]["checked"] and found[6][0]["selected"] and found[7][0]["checked"]
+    assert found[8][0]["value"] == "unsaved-model"
+    assert theme() == "dark" and not stored() and not directory.exists()
+    assert not service.calls and not service.update_calls
+
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))["workspace"]["package"]["version"]
+    release = {"tag_name": "v" + version, "draft": False, "prerelease": False}
+    service.releases = [
+        (200, release), (429, {"message": "private-diagnostic"}),
+        (200, {**release, "tag_name": "v99.10.0"}),
+    ]
+    update, status = "click id:check-updates", "find id:update-status"
+    _, found = scenario("settings-updates", [
+        "screenshot target/welcome-dark.png",
+        "click id:settings", "find id:theme-dark", "resize 650 430", WAIT,
+        update, "find id:check-updates", status, "wait 950", status, "find id:open-release",
+        update, "wait 950", status, update, "click id:translation-settings",
+        "wait 950", "click id:general-settings", status, "find id:open-release",
+        "screenshot target/settings-update-narrow.png",
+        "click id:theme-light", "click id:theme-dark", "click id:theme-system",
+        "find id:theme-system", "key escape", "find id:settings-panel",
+    ], doc=None)
+    assert found[0][0]["checked"] and found[1][0]["disabled"]
+    assert "正在检查" in found[2][0]["label"] and "已是最新" in found[3][0]["label"]
+    assert not found[4] and "限制" in found[5][0]["label"]
+    assert "99.10.0" in found[6][0]["label"] and found[7][0]["visible"]
+    assert found[8][0]["checked"] and not found[9]
+    assert theme() == "system" and not stored() and not service.calls
+    assert service.update_calls == [
+        ("/releases/latest", False, f"LexoraPDF/{version}", "application/vnd.github+json")
+    ] * 3
+    print("PASS: general settings, theme persistence, draft navigation, update states and retry")
 
     trace, found = scenario("settings-offline", [
         DRAW, "key ctrl-c", "click id:auto-translate", "wait 200",
@@ -84,10 +141,10 @@ def check(profile, service):
     fields = "find role:combobox"
     source, target = "click id:source-language", "click id:target-language"
     _, found = scenario("settings-languages", [
-        OPEN, fields, "resize 650 430", "wait 250", fields,
+        *OPEN, fields, "resize 650 430", "wait 250", fields,
         source, "find role:listitem", "key down", "key escape", fields,
         target, "find role:listitem", "key down", "key enter", fields,
-        "click id:cancel-settings", OPEN, fields,
+        "click id:cancel-settings", *OPEN, fields,
     ], doc=None)
     wide, narrow, sources, dismissed, targets, changed, reopened = found
     for left, right in (wide, narrow):
@@ -103,7 +160,7 @@ def check(profile, service):
 
     # A connection test works from the welcome page without a PDF.
     trace, found = scenario("settings-test", [
-        OPEN, *fill("base-url", service.base_url + "/chat/completions/"),
+        *OPEN, *fill("base-url", service.base_url + "/chat/completions/"),
         *fill("model", MODEL), *fill("api-key", TOKEN),
         source, "click label:英语", target, "click label:日语", TEST, "wait 800",
         NOTICE, "find id:api-key", "find id:key-status",
@@ -122,7 +179,7 @@ def check(profile, service):
         *fill("api-key", "incorrect-fixture-token"), SAVE, WAIT, DRAW, WAIT, POPUP,
         "screenshot target/settings-auth.png", "key ctrl-c", "click id:retry-translation", WAIT,
         POPUP, "key pagedown", "wait 200", "key home", WAIT,
-        OPEN, *fill("model", "redirect"), *fill("api-key", TOKEN), TEST, WAIT, NOTICE,
+        "click id:fix-translation", *fill("model", "redirect"), *fill("api-key", TOKEN), TEST, WAIT, NOTICE,
         *fill("model", MODEL), source, "click label:自动识别", target, "click label:简体中文",
         "click id:remember-key", SAVE, WAIT, DRAW, WAIT, POPUP,
     ])
@@ -147,9 +204,9 @@ def check(profile, service):
     edit = ["click label:系统提示词", "key ctrl-a", f"type {first}", "key enter", f"type {second}"]
     trace, found = scenario("settings-prompt", [
         "find id:auto-translate", DRAW, WAIT, POPUP, "find id:translation-popup",
-        OPEN, "click label:系统提示词", "key ctrl-a", "key backspace", TEST, NOTICE,
+        *OPEN, "click label:系统提示词", "key ctrl-a", "key backspace", TEST, NOTICE,
         *edit, TEST, "wait 800", NOTICE, "click id:cancel-settings",
-        OPEN, PROMPT, *edit, SAVE, WAIT, DRAW, WAIT, POPUP,
+        *OPEN, PROMPT, *edit, SAVE, WAIT, DRAW, WAIT, POPUP,
         "screenshot target/translation-prompt.png",
     ])
     assert found[0][0]["checked"]
@@ -170,7 +227,7 @@ def check(profile, service):
         assert call[2]["messages"][0]["content"] == rendered
 
     _, found = scenario("settings-prompt-restart", [
-        OPEN, PROMPT, "click id:reset-prompt", PROMPT, NOTICE, SAVE, WAIT,
+        *OPEN, PROMPT, "click id:reset-prompt", PROMPT, NOTICE, SAVE, WAIT,
     ], doc=None)
     assert found[0][0]["value"] == custom and found[1][0]["value"] == default
     assert not found[2]
@@ -183,16 +240,16 @@ def check(profile, service):
     dec = "click id:font-size-dec"
     trace, found = scenario("settings-font-size", [
         DRAW, WAIT, POPUP, "find id:translation-popup",
-        OPEN, inc, inc, "find id:font-size-value",
+        *OPEN, inc, inc, "find id:font-size-value",
         dec, "find id:font-size-value",
         "click id:cancel-settings", POPUP, "find id:translation-popup",
-        OPEN, "find id:font-size-value", *([inc] * 8), "find id:font-size-value", SAVE, WAIT,
+        *OPEN, "find id:font-size-value", *([inc] * 8), "find id:font-size-value", SAVE, WAIT,
         POPUP, "find id:translation-popup",
         "screenshot target/translation-font-24.png",
         "click id:dismiss-translation", DRAW, "wait 250", POPUP,
-        OPEN, *([dec] * 13), "find id:font-size-value",
+        *OPEN, *([dec] * 13), "find id:font-size-value",
         SAVE, WAIT, POPUP, "find id:translation-popup",
-        OPEN, *([inc] * 8), SAVE, WAIT,
+        *OPEN, *([inc] * 8), SAVE, WAIT,
     ])
     text_16, popup_16 = found[0][0]["bounds"], found[1][0]["bounds"]
     assert [m[0]["label"] for m in found[2:4]] == ["18 px", "17 px"]
@@ -212,14 +269,14 @@ def check(profile, service):
 
     trace, found = scenario("settings-resume", [
         DRAW, WAIT, POPUP,
-        OPEN, "find id:key-status", "find id:remember-key",
+        *OPEN, "find id:key-status", "find id:remember-key",
         "find id:api-key", "find id:font-size-value", "screenshot target/settings-saved.png",
         TEST, "wait 800", NOTICE, "screenshot target/settings-connected.png",
         *fill("base-url", service.base_url + "/other"), TEST, NOTICE,
         "screenshot target/settings-changed-address.png",
-        "key escape", OPEN, "click id:forget-key", NOTICE, "click id:forget-key", WAIT,
+        "key escape", *OPEN, "click id:forget-key", NOTICE, "click id:forget-key", WAIT,
         "find id:auto-translate", DRAW, "key ctrl-c", WAIT, POPUP,
-        OPEN, "find id:key-status", "find id:font-size-value",
+        *OPEN, "find id:key-status", "find id:font-size-value",
         "screenshot target/settings-forgotten.png",
     ])
     assert "一个页面" in found[0][0]["label"] and found[1][0]["label"] == "已配置"

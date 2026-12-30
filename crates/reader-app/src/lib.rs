@@ -285,6 +285,8 @@ pub type Updates = mpsc::Receiver<(u64, Event)>;
 pub struct Commands {
     pub viewport: watch::Sender<Intent>,
     pub translate: translation::Translator,
+    /// Independent network requests share the reader's Tokio runtime.
+    pub background: tokio::runtime::Handle,
     calls: mpsc::WeakSender<Call>,
 }
 
@@ -304,9 +306,14 @@ pub fn start(
     let (viewport, mut latest) = watch::channel(Intent::default());
     let (translate, translations) = mpsc::channel(2);
     let (calls, queue) = mpsc::channel::<Call>(1);
+    let scheduler = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("create reader runtime");
     let commands = Commands {
         viewport,
         translate: translation::Translator(translate),
+        background: scheduler.handle().clone(),
         calls: calls.downgrade(),
     };
     let (events, updates) = mpsc::channel(2);
@@ -322,56 +329,52 @@ pub fn start(
     let runtime = thread::Builder::new()
         .name("reader".into())
         .spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(async move {
-                    tokio::spawn(translation::serve(provider, translations, events.clone()));
-                    let mut planner = Planner::default();
-                    loop {
-                        let next = planner.next(&latest.borrow_and_update());
-                        let Some(job) = next else {
-                            tokio::select! {
-                                changed = latest.changed() => if changed.is_err() { break; },
-                                _ = events.closed() => break,
-                                _ = calls.closed() => break,
-                            }
-                            continue;
-                        };
-                        let (reply, result) = oneshot::channel();
-                        if calls
-                            .send(Call::View(planner.session, job, reply))
-                            .await
-                            .is_err()
-                        {
-                            break;
+            scheduler.block_on(async move {
+                tokio::spawn(translation::serve(provider, translations, events.clone()));
+                let mut planner = Planner::default();
+                loop {
+                    let next = planner.next(&latest.borrow_and_update());
+                    let Some(job) = next else {
+                        tokio::select! {
+                            changed = latest.changed() => if changed.is_err() { break; },
+                            _ = events.closed() => break,
+                            _ = calls.closed() => break,
                         }
-                        let Ok(event) = result.await else { break };
-                        if let Event::Opened(Ok(doc)) = &event {
-                            planner.measured = doc.first.len();
-                            planner.count = doc.count;
-                        }
-                        let current = {
-                            let live = latest.borrow();
-                            live.session == planner.session
-                                && match &event {
-                                    Event::Selected(rev, _) => {
-                                        live.selection.is_some_and(|(id, _)| id == *rev)
-                                    }
-                                    Event::Rendered(key, _) => live.missing.contains(key),
-                                    Event::Searched(id, _, result) => {
-                                        planner.matches += result.as_ref().map_or(0, Vec::len);
-                                        live.search.as_ref().is_some_and(|q| q.id == *id)
-                                    }
-                                    _ => true,
-                                }
-                        };
-                        if current && events.send((planner.session, event)).await.is_err() {
-                            break;
-                        }
+                        continue;
+                    };
+                    let (reply, result) = oneshot::channel();
+                    if calls
+                        .send(Call::View(planner.session, job, reply))
+                        .await
+                        .is_err()
+                    {
+                        break;
                     }
-                });
+                    let Ok(event) = result.await else { break };
+                    if let Event::Opened(Ok(doc)) = &event {
+                        planner.measured = doc.first.len();
+                        planner.count = doc.count;
+                    }
+                    let current = {
+                        let live = latest.borrow();
+                        live.session == planner.session
+                            && match &event {
+                                Event::Selected(rev, _) => {
+                                    live.selection.is_some_and(|(id, _)| id == *rev)
+                                }
+                                Event::Rendered(key, _) => live.missing.contains(key),
+                                Event::Searched(id, _, result) => {
+                                    planner.matches += result.as_ref().map_or(0, Vec::len);
+                                    live.search.as_ref().is_some_and(|q| q.id == *id)
+                                }
+                                _ => true,
+                            }
+                    };
+                    if current && events.send((planner.session, event)).await.is_err() {
+                        break;
+                    }
+                }
+            });
             let _ = worker.join();
         })
         .expect("start scheduler");

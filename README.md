@@ -44,7 +44,9 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 | 旋转页面 | 点击工具栏的旋转箭头，或按 Ctrl + R 顺时针旋转当前页 90°，Ctrl + Shift + R 逆时针旋转 90°。按住 Shift 点击箭头，可对全部页面做同方向旋转。 |
 | 搜索文字 | 点击“搜索”或按 Ctrl + F，输入文字后自动搜索。点击 Aa 切换大小写匹配。按 Enter 或 F3 跳到下一处，按 Shift + Enter 或 Shift + F3 回到上一处。Esc 关闭搜索。 |
 | 选择文字 | 鼠标移到可选文字上时显示 I 形光标。按住左键正向或反向拖选，可跨行和跨页。双击可选英文单词或单个汉字。按 Ctrl + C 复制选区原文。 |
-| 翻译设置 | 点击工具栏的齿轮或按 Ctrl + 逗号，填写服务地址、模型和 API Key，选择语言和译文字号，编辑系统提示词，测试连接或保存设置。 |
+| 软件设置 | 点击工具栏齿轮或按 Ctrl + 逗号，左侧可切换“通用设置”和“翻译设置”。按 Esc 关闭。 |
+| 主题 | 在“通用设置”中选择“跟随系统”（默认）、“浅色”或“深色”。切换后立即生效并自动保存，PDF 页面和缩略图保留原色。 |
+| 检查更新 | 在“通用设置”中点击“检查更新”，查询 GitHub 上的最新正式版。发现新版时，点击“前往下载”打开发布页。 |
 | 划词翻译 | 已配置 API Key 时默认开启。点击顶栏“划词翻译”按钮可切换开关，深蓝色表示已开启。拖选或双击文字，松开左键即可查看译文。在浮窗内拖选文字后按 Ctrl + C 复制所选译文。点击“复制译文”可复制全文。按 Esc 关闭浮窗，再按一次清除选区。 |
 | 调整译文浮窗 | 按住顶部标题栏拖动浮窗，拖动边缘或角落调整大小。双击边缘或角落可恢复自动位置和大小。下次划词时重新适配。 |
 | 切换目录 | 点击打印按钮右侧的侧栏图标显示或隐藏目录。在侧栏顶部切换“缩略图”和“目录树”。两个列表都支持滚轮、拖动滑块和点击轨道，滚动列表时正文保持原位。 |
@@ -52,12 +54,16 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 
 随包的 `example.pdf` 包含三级书签。在“目录树”中展开“行长对比”，或点击“段落与留白”试用页内定位。未嵌入书签的 PDF 会显示“此 PDF 没有书签”，可切回缩略图浏览。
 
+主题可离线切换。只有点击“检查更新”时，阅读器才会向 GitHub 查询版本。检查时不会发送 PDF 内容、阅读历史或翻译密钥，也不会自动下载安装包。
+
+![软件设置中的主题与更新](docs/settings/general.png)
+
 ### 配置和试用划词翻译
 
-1. 打开“翻译设置”。默认填入 [DeepSeek](https://api-docs.deepseek.com/zh-cn/) 的 `https://api.deepseek.com` 和 `deepseek-flash`。也可改用其他兼容服务，地址需使用 HTTPS，并保留服务商要求的路径，例如 `https://api.openai.com/v1`。程序会补齐 `/chat/completions`。
+1. 打开“软件设置”，在左侧选择“翻译设置”。未配置密钥时，点击“划词翻译”也可直接进入此页。默认填入 [DeepSeek](https://api-docs.deepseek.com/zh-cn/) 的 `https://api.deepseek.com` 和 `deepseek-flash`。也可改用其他兼容服务，地址需使用 HTTPS，并保留服务商要求的路径，例如 `https://api.openai.com/v1`。程序会补齐 `/chat/completions`。
 2. 输入自己的 API Key。源语言默认自动识别，目标语言默认简体中文。可选简体中文、繁体中文、英语、日语或韩语。译文字号默认 16 px，支持 12–32 px 步进调节，仅修改字号会立即更新已打开的译文浮窗且不重复请求模型。测试后或重新打开已配置的设置页时，密钥框显示固定数量的圆点。直接保存会沿用密钥，输入新密钥再保存即可替换。
 3. 可在“系统提示词”中编辑翻译要求，例如增加“保留 SNN 和 FPGA 等缩写”。发送时，`{源语言}` 和 `{目标语言}` 会替换成所选语言，省略的语言会自动补在末尾。点击“恢复默认”可还原提示词。提示词随配置以明文保存在本机，请勿在其中填写密钥。
-4. 点击“测试连接”会将当前提示词和固定短句 `Hello, world!` 发给模型，可能产生费用。成功后显示收到完整回复的延迟（毫秒）。点击“保存”应用设置，“取消”放弃本次编辑。
+4. 点击“测试连接”会将当前提示词和固定短句 `Hello, world!` 发给模型，可能产生费用。成功后显示收到完整回复的延迟（毫秒）。切换设置页会保留翻译草稿。点击“保存”应用翻译设置，点击“取消”或关闭窗口会放弃未保存的翻译编辑。
 5. 打开随包的 `example.pdf`。保存 API Key 后顶栏“划词翻译”已默认开启，从第一页的 “A page” 拖选到第二行末尾的 “land.”，松开鼠标即可查看中文译文。浮窗只显示译文，原文在 PDF 中保持高亮。要翻译第二页的中文，可将目标语言改为英语。
 
 **开启后，新选中的文字会发送给所配置的服务商，可能消耗 API 额度。** 已保存密钥时启动即默认开启，未配置密钥时保持关闭；开关跨文档沿用，可随时在顶栏关闭。阅读敏感文档前请核对开关。普通复制、仅浏览文档和缓存命中不会请求模型。已发出的请求即使关闭浮窗也可能计费。服务出错时可继续阅读和复制原文，也可在浮窗中修改设置或手动重试。
@@ -68,7 +74,7 @@ API Key 默认只在当前进程中保留。勾选“记住密钥”并保存后
 
 成功的小段译文仅缓存在当前文档的内存中，切换或关闭文档、保存设置时清空。详见 [第三阶段验证记录](docs/phase3.md)。
 
-![翻译设置窗口，可在语言选项下编辑系统提示词](docs/phase3/settings.png)
+![翻译设置窗口，可在语言选项下编辑系统提示词](docs/settings/translation.png)
 
 ### 旋转与搜索
 
@@ -88,7 +94,7 @@ API Key 默认只在当前进程中保留。勾选“记住密钥”并保存后
 
 成功打开的 PDF 按最近打开顺序排列。重复打开同一路径会将其移到首位，位于不同文件夹的同名文件分别列出。若文件已移动或无法访问，阅读器会保留当前文档并提示重新选择文件。历史记录中的失效条目仍可删除。
 
-数据库位于 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹、阅读进度以及翻译服务地址、模型、语言、译文字号、系统提示词和可选凭据引用。密码、API Key、PDF 正文、选区、译文和搜索词不会写入数据库。首次创建数据库时，LexoraPDF 会自动导入旧版的历史和已有进度。旧数据库保留原样，之后的修改和清空操作只影响新库。
+数据库位于 `%LOCALAPPDATA%\LexoraPDF\history.sqlite3`，保存历史条目、绝对路径、打开时间、内容指纹、阅读进度、主题偏好以及翻译服务地址、模型、语言、译文字号、系统提示词和可选凭据引用。密码、API Key、PDF 正文、选区、译文和搜索词不会写入数据库。首次创建数据库时，LexoraPDF 会自动导入旧版的历史和已有进度。旧数据库保留原样，之后的修改和清空操作只影响新库。
 
 删除同一内容的最后一条历史记录时会一并清除进度。清空历史记录会清除全部进度。若希望从头阅读，可以按 Home 回到首页。
 
@@ -109,9 +115,11 @@ cargo test --locked --workspace
 .\packaging\windows\build.ps1
 ```
 
-打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
+发布新版本前，将根目录 `Cargo.toml` 中的 `workspace.package.version` 与发布标签对应（例如 `0.3.0` 对应 `v0.3.0`），同步更新 `Cargo.lock`。程序文件属性和更新检查均使用该版本号。打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。依赖已齐备时可加 `-Offline`。引擎版本和许可来源见 [随包说明](packaging/windows/NOTICE.md)。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
 
-在带有打印机的 Windows 11 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/windows_print_preview.py` 可验证系统预览、翻页、取消和再次打开。测试不会提交打印任务。
+在 Windows 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/settings_smoke.py`。测试使用临时配置和本地 HTTPS 服务验证主题保存、检查更新和翻译设置，无需真实 API 密钥。
+
+在带有打印机的 Windows 11 桌面上，使用同一测试构建运行 `python tests/windows_print_preview.py` 可验证系统预览、翻页、取消和再次打开。测试不会提交打印任务。
 
 ## 当前实现
 
@@ -120,8 +128,8 @@ cargo test --locked --workspace
 | [reader-core](crates/reader-core/src/lib.rs) | 页面尺寸、位图上限、命中点和选区数据。 |
 | [reader-view-logic](crates/reader-view-logic/src/lib.rs) | 连续布局、可见页、定点缩放、页面旋转、书签层级和页内定位。 |
 | [reader-app](crates/reader-app/src/lib.rs) | 文档接口、Tokio 调度、逐页搜索、翻译请求校验和会话缓存。 |
-| [reader-ai](crates/reader-ai/src/lib.rs) | 通过 HTTPS 调用 Chat Completions，校验译文、分类错误，使用 Windows DPAPI 保护可选的本机凭据。 |
-| [reader-store](crates/reader-store/src/lib.rs) | 在专用线程中迁移 SQLite 数据库，管理阅读历史、进度及翻译配置。 |
+| [reader-ai](crates/reader-ai/src/lib.rs) | 通过 HTTPS 调用 Chat Completions，校验译文、分类错误，使用 Windows DPAPI 保护可选的本机凭据。通过独立客户端查询 GitHub 正式版。 |
+| [reader-store](crates/reader-store/src/lib.rs) | 在专用线程中迁移 SQLite 数据库，管理阅读历史、进度、主题和翻译配置。 |
 | [reader-pdf](crates/reader-pdf/src/lib.rs) | 文档线程独占 PDFium，通过绝对路径加载 DLL，渲染 BGRA，读取书签、页内目标、文字和行框。 |
 | [LexoraPDF](crates/reader-desktop/src/reader) | GPUI Kit 组件、窗口事件、缩略图与目录树、缓存、选区和搜索高亮。 |
 

@@ -8,6 +8,7 @@ mod popup;
 mod printing;
 mod progress;
 mod settings;
+mod theme;
 mod translation;
 mod ui;
 
@@ -23,11 +24,13 @@ use gpui_kit::{
     *,
 };
 use reader_app::history::{Command as HistoryCommand, History};
+use reader_app::settings::{Preferences, ThemePreference};
 use reader_app::translation::{SelectionTranslation, State as TranslationState};
 use reader_app::{Commands, Event, Intent, OpenError, OpenFile, Updates};
 use reader_core::{DragPreview, Hit, RenderSpec, Selection, SelectionRequest};
 use reader_view_logic::{Layout, Outline, Scrollbar, Zoom};
 use std::{path::PathBuf, sync::Arc, time::Instant};
+use theme::{Palette, palette};
 
 const TITLE_BAR_HEIGHT: f64 = 48.;
 const TOOLBAR_HEIGHT: f64 = 36.;
@@ -37,11 +40,6 @@ const FOOT: f64 = 29.;
 const PAD: f64 = 12.;
 const ROW: f64 = 158.;
 const BAR_HIT: f64 = 13.;
-const BLUE: u32 = 0x086cce;
-const INK: u32 = 0x172b43;
-const MUTED: u32 = 0x576b83;
-const LINE: u32 = 0xd6e0ea;
-const PAPER: u32 = 0xf9fbfd;
 
 fn p(n: f64) -> Pixels {
     px(n as f32)
@@ -144,10 +142,10 @@ pub struct Reader {
 impl Reader {
     pub fn new(
         path: Option<PathBuf>,
-        commands: Commands,
-        mut updates: Updates,
+        (commands, mut updates): (Commands, Updates),
         history: History,
-        preferences: reader_app::settings::Preferences,
+        preferences: Preferences,
+        initial_theme: Result<ThemePreference>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -162,6 +160,7 @@ impl Reader {
             cx.observe_window_bounds(window, move |_, w, _| w.set_scale_factor(scale))
                 .detach();
         }
+        let settings = settings::Panel::new(preferences, initial_theme, window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let page_input = cx.new(|cx| {
@@ -215,7 +214,7 @@ impl Reader {
         let mut s = Self {
             commands,
             history: history::Panel::new(history),
-            settings: settings::Panel::new(preferences, window, cx),
+            settings,
             find: find::Panel::new(window, cx),
             printing: printing::State::default(),
             session: 0,

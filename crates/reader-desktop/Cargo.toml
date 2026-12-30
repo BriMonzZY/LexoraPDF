@@ -46,4 +46,4 @@ windows-sys = { workspace = true, features = [
 embed-resource = "3"
 
 [features]
-ui-test = ["gpui-kit/driver"]
+ui-test = ["gpui-kit/driver", "reader-ai/ui-test"]

@@ -57,7 +57,12 @@ impl Reader {
         (frame.spec.w >= target.w && frame.spec.h >= target.h).then_some(frame)
     }
 
-    pub(super) fn scrollbar(&self, v: &Layout, target: ScrollTarget) -> Option<Stateful<Div>> {
+    pub(super) fn scrollbar(
+        &self,
+        v: &Layout,
+        target: ScrollTarget,
+        colors: &Palette,
+    ) -> Option<Stateful<Div>> {
         let bar = target.bar(v, &self.directory)?;
         let active =
             matches!(self.gesture, Some(Gesture::Bar { target: held, .. }) if held == target);
@@ -69,7 +74,11 @@ impl Reader {
         let thumb = div()
             .id(id)
             .absolute()
-            .bg(if active { rgb(BLUE) } else { rgba(0x7b8b9cc0) })
+            .bg(if active {
+                colors.accent
+            } else {
+                rgba(0x7b8b9cc0)
+            })
             .cursor_pointer()
             .rounded_full()
             .hover(move |s| if active { s } else { s.bg(rgb(0x617a96)) });
@@ -88,7 +97,8 @@ impl Reader {
         })
     }
 
-    pub(super) fn thumbnails(&self, v: &Layout, mut list: Div) -> Div {
+    pub(super) fn thumbnails(&self, v: &Layout, mut list: Div, colors: &Palette) -> Div {
+        let colors = *colors;
         for page in self.thumb_pages(v) {
             let active = page == v.current();
             let (w, h) = self.thumb(v, page);
@@ -112,10 +122,10 @@ impl Reader {
                 .w_full()
                 .h(p(ROW))
                 .cursor_pointer()
-                .text_color(rgb(if active { BLUE } else { MUTED }))
-                .hover(move |s| if active { s } else { s.bg(rgb(0xeaf2fa)) })
+                .text_color(if active { colors.accent } else { colors.muted })
+                .hover(move |s| if active { s } else { s.bg(colors.hover) })
                 .when(active, |s| {
-                    s.bg(rgb(0xe8f2fe)).child(
+                    s.bg(colors.selected).child(
                         div()
                             .absolute()
                             .left_0()
@@ -123,7 +133,7 @@ impl Reader {
                             .w(p(3.))
                             .h(p(40.))
                             .rounded_full()
-                            .bg(rgb(BLUE)),
+                            .bg(colors.accent),
                     )
                 })
                 .child(
@@ -131,7 +141,7 @@ impl Reader {
                         .border_2()
                         .rounded(p(4.))
                         .p(p(2.))
-                        .border_color(if active { rgb(BLUE) } else { rgba(0xd5dee786) })
+                        .border_color(if active { colors.accent } else { colors.line })
                         .child(tile),
                 )
                 .child(
@@ -168,7 +178,7 @@ impl Reader {
                 row()
                     .h_full()
                     .justify_center()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(0x576b83))
                     .child(if failed {
                         "无法渲染此页"
                     } else {
@@ -260,6 +270,7 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let colors = palette(cx);
         #[cfg(feature = "ui-test")]
         if std::env::var_os("LEXORA_TEST_CURSOR").is_some() {
             let pos = w.mouse_position();
@@ -275,7 +286,7 @@ impl Reader {
             .overflow_hidden()
             .w(p(v.width))
             .h_full()
-            .bg(rgb(0xe2e9f0))
+            .bg(colors.canvas)
             .cursor(cursor)
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
                 if s.gesture.is_none() && s.paper_cursor(e.position) != cursor {
@@ -283,8 +294,8 @@ impl Reader {
                 }
             }))
             .children(v.visible().map(|i| self.page(v, i)))
-            .children(self.scrollbar(v, ScrollTarget::Horizontal))
-            .children(self.scrollbar(v, ScrollTarget::Vertical))
+            .children(self.scrollbar(v, ScrollTarget::Horizontal, &colors))
+            .children(self.scrollbar(v, ScrollTarget::Vertical, &colors))
             .children(self.translation_overlay(v, w, cx));
         row()
             .relative()

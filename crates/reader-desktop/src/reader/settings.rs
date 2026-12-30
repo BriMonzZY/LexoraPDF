@@ -1,3 +1,5 @@
+mod general;
+
 use super::*;
 use gpui_kit::component::{
     Disableable, IndexPath,
@@ -8,11 +10,30 @@ use gpui_kit::component::{
     select::{Select, SelectEvent, SelectState},
 };
 use reader_app::settings::{
-    DEFAULT_PROMPT, LANGUAGES, MAX_FONT_SIZE, MIN_FONT_SIZE, Preferences, Profile, Settings,
+    DEFAULT_PROMPT, LANGUAGES, MAX_FONT_SIZE, MIN_FONT_SIZE, Profile, Settings,
 };
 
-const RED: u32 = 0xb4353d;
-const GREEN: u32 = 0x007858;
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Page {
+    General,
+    Translation,
+}
+
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::General => "通用设置",
+            Self::Translation => "翻译设置",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Notice {
+    Info,
+    Success,
+    Error,
+}
 
 fn key_placeholder(draft: &Settings, address: &str) -> &'static str {
     if draft.ready() && draft.profile().same_service(address) {
@@ -27,7 +48,9 @@ pub(super) struct Panel {
     store: Preferences,
     pub active: Settings,
     loading: bool,
-    open_after_load: Option<bool>,
+    open_after_load: Option<(Page, bool)>,
+    page: Option<Page>,
+    general: general::General,
     load_error: bool,
     form: Option<Form>,
 }
@@ -67,7 +90,7 @@ struct Form {
     confirming: bool,
     saving: bool,
     test: Option<Task<()>>,
-    notice: Option<(String, u32)>,
+    notice: Option<(String, Notice)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,7 +102,13 @@ enum Operation {
 }
 
 impl Panel {
-    pub fn new(store: Preferences, w: &mut Window, cx: &mut Context<Reader>) -> Self {
+    pub fn new(
+        store: Preferences,
+        initial_theme: Result<ThemePreference>,
+        w: &mut Window,
+        cx: &mut Context<Reader>,
+    ) -> Self {
+        let general = general::General::new(initial_theme, w, cx);
         let reply = store.load();
         cx.spawn_in(w, async move |weak, cx| {
             let loaded = reply.await;
@@ -88,10 +117,10 @@ impl Panel {
                 s.settings.load_error = loaded.is_err();
                 s.settings.active = loaded.unwrap_or_default();
                 s.auto_translate = s.settings.active.ready() && s.auto_translate_pref;
-                if let Some(activate) = s.settings.open_after_load.take()
+                if let Some((page, activate)) = s.settings.open_after_load.take()
                     && (!activate || !s.settings.active.ready())
                 {
-                    s.open_settings(activate, w, cx);
+                    s.open_settings(page, activate, w, cx);
                 }
                 cx.notify();
             });
@@ -102,13 +131,15 @@ impl Panel {
             active: Settings::default(),
             loading: true,
             open_after_load: None,
+            page: None,
+            general,
             load_error: false,
             form: None,
         }
     }
 
     pub fn visible(&self) -> bool {
-        self.form.is_some()
+        self.page.is_some()
     }
 }
 
@@ -186,14 +217,30 @@ impl Reader {
         field
     }
 
-    pub(super) fn open_settings(&mut self, activate: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_settings(
+        &mut self,
+        page: Page,
+        activate: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.settings.loading {
-            self.settings.open_after_load = Some(activate);
+            self.settings.open_after_load = Some((page, activate));
+            return;
+        }
+        if self.settings.form.as_ref().is_some_and(|f| f.saving) {
             return;
         }
         self.gesture = None;
         self.history.hide();
         self.translate_when_ready = false;
+        self.settings.page = Some(page);
+        w.focus(&self.focus, cx);
+        cx.notify();
+        // Keep unsaved translation edits when navigating between pages.
+        if page == Page::General || self.settings.form.is_some() {
+            return;
+        }
         let draft = self.settings.active.clone();
         let p = draft.profile();
         let address = cx.new(|cx| {
@@ -238,8 +285,10 @@ impl Reader {
                     form.edited();
                     if input == &form.address {
                         if !form.key.read(cx).value().is_empty() {
-                            form.notice =
-                                Some(("服务地址已更改，请重新输入 API Key。".into(), RED));
+                            form.notice = Some((
+                                "服务地址已更改，请重新输入 API Key。".into(),
+                                Notice::Error,
+                            ));
                         }
                         form.reset_key_field(w, cx);
                     }
@@ -249,15 +298,19 @@ impl Reader {
             .detach();
         }
         let notice = if self.settings.load_error {
-            Some(("无法读取本地配置，请检查应用数据目录。".into(), RED))
+            Some((
+                "无法读取本地配置，请检查应用数据目录。".into(),
+                Notice::Error,
+            ))
         } else if draft.remembered() && !draft.ready() {
-            Some(("无法解密已保存的密钥，请重新输入或删除。".into(), RED))
+            Some((
+                "无法解密已保存的密钥，请重新输入或删除。".into(),
+                Notice::Error,
+            ))
         } else {
             None
         };
-        if draft.ready() {
-            w.focus(&self.focus, cx);
-        } else {
+        if !draft.ready() {
             key.update(cx, |field, cx| field.focus(w, cx));
         }
         self.settings.form = Some(Form {
@@ -277,7 +330,6 @@ impl Reader {
             test: None,
             notice,
         });
-        cx.notify();
     }
 
     pub(super) fn close_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -288,6 +340,7 @@ impl Reader {
             form.reset_key_field(w, cx);
         }
         self.settings.form = None;
+        self.settings.page = None;
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -308,7 +361,10 @@ impl Reader {
         let next = if op == Operation::Forget {
             if !form.confirming {
                 form.confirming = true;
-                form.notice = Some(("再次点击「确认删除」将清除密钥并关闭划词翻译。".into(), RED));
+                form.notice = Some((
+                    "再次点击「确认删除」将清除密钥并关闭划词翻译。".into(),
+                    Notice::Error,
+                ));
                 return;
             }
             self.settings.active.without_key()
@@ -316,7 +372,7 @@ impl Reader {
             match form.candidate(cx) {
                 Ok(next) => next,
                 Err(error) => {
-                    form.notice = Some((error.into(), RED));
+                    form.notice = Some((error.into(), Notice::Error));
                     return;
                 }
             }
@@ -329,7 +385,7 @@ impl Reader {
         form.reset_key_field(w, cx);
         if op == Operation::Test {
             let reply = self.commands.translate.test(&next);
-            form.notice = Some(("正在测试连接…".into(), BLUE));
+            form.notice = Some(("正在测试连接…".into(), Notice::Info));
             form.test = Some(cx.spawn_in(w, async move |weak, cx| {
                 let result = reply.await;
                 let _ = weak.update_in(cx, |s, _, cx| {
@@ -340,9 +396,9 @@ impl Reader {
                     form.notice = Some(match result {
                         Ok(elapsed) => (
                             format!("连接成功，延迟 {} ms。", elapsed.as_millis()),
-                            GREEN,
+                            Notice::Success,
                         ),
-                        Err(error) => (error.message().into(), RED),
+                        Err(error) => (error.message().into(), Notice::Error),
                     });
                     cx.notify();
                 });
@@ -351,7 +407,7 @@ impl Reader {
         }
 
         form.saving = true;
-        form.notice = Some(("正在保存…".into(), BLUE));
+        form.notice = Some(("正在保存…".into(), Notice::Info));
         let reply = self.settings.store.save(next.clone());
         cx.spawn_in(w, async move |weak, cx| {
             let saved = reply.await;
@@ -378,17 +434,17 @@ impl Reader {
                         }
                         s.close_settings(w, cx);
                         if !clean {
-                            s.open_settings(false, w, cx);
+                            s.open_settings(Page::Translation, false, w, cx);
                             s.settings.form.as_mut().unwrap().notice = Some((
                                 "设置已更新，旧密文文件删除失败，请检查 credentials 目录。".into(),
-                                RED,
+                                Notice::Error,
                             ));
                         }
                     }
                     Err(_) => {
                         form.notice = Some((
                             "未能保存，请检查应用数据目录权限或取消记住密钥。".into(),
-                            RED,
+                            Notice::Error,
                         ));
                         cx.notify();
                     }
@@ -399,6 +455,7 @@ impl Reader {
     }
 
     fn font_size_row(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let height = if small { 24. } else { 30. };
         let step = |id: &'static str, label: &'static str, glyph: &'static str, target: u16| {
             let enabled = !f.busy() && target != f.font_size;
@@ -410,13 +467,13 @@ impl Reader {
                 .size(p(height))
                 .rounded(p(6.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .text_color(rgb(INK))
+                .border_color(colors.line)
+                .text_color(colors.ink)
                 .child(icon(glyph, 14.))
                 .when(!enabled, |d| d.opacity(0.48))
                 .when(enabled, |d| {
                     d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xe8f3ff)))
+                        .hover(move |s| s.bg(colors.hover))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(f) = &mut s.settings.form {
                                 f.font_size = target;
@@ -444,15 +501,16 @@ impl Reader {
                     .h(p(height))
                     .text_size(p(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(INK))
+                    .text_color(colors.ink)
                     .child(value)
                     .test_support(),
             )
             .child(step("font-size-inc", "增大译文字号", "plus", inc));
-        line("译文字号", controls)
+        line("译文字号", controls, &colors)
     }
 
     fn prompt_editor(&self, f: &Form, small: bool, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let reset = row()
             .id("reset-prompt")
             .role(Role::Button)
@@ -460,13 +518,13 @@ impl Reader {
             .h(p(if small { 22. } else { 24. }))
             .px(p(6.))
             .rounded(p(5.))
-            .text_color(rgb(BLUE))
+            .text_color(colors.accent)
             .text_size(p(13.))
             .child("恢复默认")
             .when(f.busy(), |d| d.opacity(0.5))
             .when(!f.busy(), |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xe8f3ff)))
+                    .hover(move |s| s.bg(colors.hover))
                     .on_click(cx.listener(|s, _, w, cx| {
                         if let Some(form) = &s.settings.form {
                             form.prompt.update(cx, |field, cx| {
@@ -482,7 +540,7 @@ impl Reader {
             .gap(p(if small { 2. } else { 4. }))
             .child(
                 row()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .justify_between()
                     .child("系统提示词")
                     .child(reset),
@@ -494,14 +552,164 @@ impl Reader {
                     .disabled(f.busy())
                     .w_full()
                     .when(small, |field| field.small())
-                    .h(p(if small { 54. } else { 112. })),
+                    .h(p(if small { 84. } else { 112. })),
             )
     }
 
-    pub(super) fn settings_panel(&self, height: f64, cx: &Context<Self>) -> Option<Div> {
-        let f = self.settings.form.as_ref()?;
+    pub(super) fn settings_panel(&self, w: &Window, cx: &Context<Self>) -> Option<Div> {
+        let page = self.settings.page?;
+        let colors = palette(cx);
+        let height = num(w.viewport_size().height);
         let compact = height < 720.;
         let small = height < 530.;
+        let narrow = num(w.viewport_size().width) < 760.;
+        let saving = self.settings.form.as_ref().is_some_and(|f| f.saving);
+        let head_height = if small {
+            38.
+        } else if compact {
+            44.
+        } else {
+            60.
+        };
+        let tab = |target: Page, id: &'static str, glyph| {
+            let active = page == target;
+            row()
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(target.title())
+                .aria_selected(active)
+                .h(p(38.))
+                .gap(p(if narrow { 6. } else { 9. }))
+                .rounded(p(7.))
+                .text_color(colors.muted)
+                .child(
+                    div()
+                        .w(p(3.))
+                        .h(p(18.))
+                        .rounded_full()
+                        .when(active, |d| d.bg(colors.accent)),
+                )
+                .child(icon(glyph, 17.))
+                .child(target.title())
+                .when(active, |d| {
+                    d.bg(colors.selected)
+                        .text_color(colors.accent)
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!active && !saving, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.bg(colors.hover).text_color(colors.ink))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.open_settings(target, false, w, cx)),
+                        )
+                })
+                .test_support()
+        };
+        let sidebar = column()
+            .w(p(if narrow { 126. } else { 168. }))
+            .flex_shrink_0()
+            .rounded_l(p(11.))
+            .border_r_1()
+            .border_color(colors.line)
+            .bg(colors.panel)
+            .child(
+                row()
+                    .h(p(head_height))
+                    .pl(p(if narrow { 14. } else { 21. }))
+                    .gap(p(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p(16.))
+                    .child(icon("settings", 18.).text_color(colors.accent))
+                    .child("软件设置"),
+            )
+            .child(
+                column()
+                    .id("settings-pages")
+                    .role(Role::TabList)
+                    .p(p(if narrow { 7. } else { 11. }))
+                    .gap(p(5.))
+                    .child(tab(Page::General, "general-settings", "sliders-horizontal"))
+                    .child(tab(Page::Translation, "translation-settings", "languages")),
+            );
+        let close = row()
+            .id("close-settings")
+            .role(Role::Button)
+            .aria_label("关闭设置")
+            .size(p(29.))
+            .rounded(p(6.))
+            .justify_center()
+            .text_color(colors.muted)
+            .child(icon("close", 18.))
+            .when(!saving, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(colors.hover).text_color(colors.ink))
+                    .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx)))
+            })
+            .test_support();
+        let header = row()
+            .flex_shrink_0()
+            .pl(p(if small { 16. } else { 24. }))
+            .pr(p(14.))
+            .h(p(head_height))
+            .justify_between()
+            .border_b_1()
+            .border_color(colors.line)
+            .child(
+                div()
+                    .text_size(p(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(page.title()),
+            )
+            .child(close);
+        let content = match page {
+            Page::General => self.general_settings(compact, small, cx),
+            Page::Translation => {
+                self.translation_settings(self.settings.form.as_ref()?, compact, small, cx)
+            }
+        };
+        let margin = if compact { 5. } else { 12. };
+        let available = height - TITLE_BAR_HEIGHT - margin * 2.;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .top(p(TITLE_BAR_HEIGHT))
+                .px(p(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .bg(colors.backdrop)
+                .child(
+                    div()
+                        .id("settings-panel")
+                        .role(Role::Dialog)
+                        .aria_label("软件设置")
+                        .flex()
+                        .w_full()
+                        .max_w(p(772.))
+                        .h(p(available.min(if compact { 474. } else { 588. })))
+                        .rounded(p(12.))
+                        .border_1()
+                        .border_color(colors.line)
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .bg(colors.surface)
+                        .child(sidebar)
+                        .child(column().flex_1().min_w_0().child(header).child(content))
+                        .test_support(),
+                ),
+        )
+    }
+
+    fn translation_settings(
+        &self,
+        f: &Form,
+        compact: bool,
+        small: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let colors = palette(cx);
         let action = |id: &'static str, label: &'static str, op: Operation| {
             let enabled = !f.busy() || (op == Operation::Cancel && !f.saving);
             row()
@@ -510,30 +718,30 @@ impl Reader {
                 .aria_label(label)
                 .justify_center()
                 .h(p(33.))
-                .px(p(15.))
+                .px(p(if small { 10. } else { 15. }))
                 .rounded(p(6.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(0xffffff))
+                .border_color(colors.line)
+                .bg(colors.surface)
                 .text_size(p(13.))
                 .child(label)
                 .when(op == Operation::Save, |d| {
-                    d.bg(rgb(BLUE))
-                        .border_color(rgb(BLUE))
+                    d.bg(colors.primary)
+                        .border_color(colors.primary)
                         .text_color(rgb(0xffffff))
                 })
                 .when(op == Operation::Forget, |d| {
-                    d.text_color(rgb(RED)).border_0().px(p(6.))
+                    d.text_color(colors.danger).border_0().px(p(6.))
                 })
                 .when(!enabled, |d| d.opacity(0.5))
                 .when(enabled, |d| {
                     d.cursor_pointer()
                         .hover(move |s| {
-                            s.bg(rgb(if op == Operation::Save {
-                                0x075ab2
+                            s.bg(if op == Operation::Save {
+                                colors.primary_hover
                             } else {
-                                0xe8f3ff
-                            }))
+                                colors.hover
+                            })
                         })
                         .on_click(cx.listener(move |s, _, w, cx| s.submit_settings(op, w, cx)))
                 })
@@ -554,26 +762,6 @@ impl Reader {
         } else {
             "未配置密钥"
         };
-        let header = row()
-            .flex_shrink_0()
-            .px(p(24.))
-            .gap(p(10.))
-            .h(p(if small {
-                38.
-            } else if compact {
-                40.
-            } else {
-                60.
-            }))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(icon("languages", 21.).text_color(rgb(BLUE)))
-            .child(
-                div()
-                    .text_size(p(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("翻译设置"),
-            );
         let input = |id: &'static str, label: &'static str, field: &Entity<InputState>| {
             line(
                 label,
@@ -585,6 +773,7 @@ impl Reader {
                         .disabled(f.busy())
                         .w_full(),
                 ),
+                &colors,
             )
         };
         let language = |id: &'static str, label: &'static str, field: &LanguageSelect| {
@@ -597,12 +786,14 @@ impl Reader {
                         .when(small, |field| field.small())
                         .disabled(f.busy()),
                 ),
+                &colors,
             )
             .flex_1()
+            .min_w_0()
         };
         let body = column()
             .flex_shrink_0()
-            .px(p(24.))
+            .px(p(if small { 16. } else { 24. }))
             .py(p(if small {
                 4.
             } else if compact {
@@ -647,7 +838,7 @@ impl Reader {
                             .aria_label(state)
                             .aria_value(state)
                             .text_size(p(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted)
                             .child(state)
                             .test_support(),
                     )
@@ -667,7 +858,7 @@ impl Reader {
                     ),
             )
             .when(!compact, |d| {
-                d.child(div().my(p(3.)).h(p(1.)).bg(rgb(LINE)))
+                d.child(div().my(p(3.)).h(p(1.)).bg(colors.line))
             })
             .child(
                 row()
@@ -678,7 +869,7 @@ impl Reader {
             )
             .child(self.font_size_row(f, small, cx))
             .child(self.prompt_editor(f, small, cx));
-        let notice = f.notice.clone().map(|(message, color)| {
+        let notice = f.notice.clone().map(|(message, kind)| {
             div()
                 .id("settings-notice")
                 .role(Role::Label)
@@ -686,12 +877,17 @@ impl Reader {
                 .aria_value(message.clone())
                 .text_size(p(13.))
                 .line_height(p(18.))
-                .text_color(rgb(color))
+                .text_color(match kind {
+                    Notice::Info => colors.accent,
+                    Notice::Error => colors.danger,
+                    Notice::Success => colors.success,
+                })
                 .child(message)
                 .test_support()
         });
         let footer = row()
-            .px(p(24.))
+            .rounded_br(p(11.))
+            .px(p(if small { 16. } else { 24. }))
             .h(p(if small {
                 44.
             } else if compact {
@@ -701,9 +897,9 @@ impl Reader {
             }))
             .gap(p(9.))
             .border_t_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.line)
             .flex_shrink_0()
-            .bg(rgb(PAPER))
+            .bg(colors.panel)
             .child(action("test-connection", "测试连接", Operation::Test))
             .child(div().flex_1().min_w_0().children(notice))
             .child(action("cancel-settings", "取消", Operation::Cancel))
@@ -716,42 +912,24 @@ impl Reader {
                 },
                 Operation::Save,
             ));
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .top(p(TITLE_BAR_HEIGHT))
-                .px(p(12.))
-                .py(p(if compact { 5. } else { 12. }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
-                .bg(rgba(0x142e4b58))
-                .child(
-                    column()
-                        .id("settings-panel")
-                        .role(Role::Dialog)
-                        .aria_label("翻译设置")
-                        .w_full()
-                        .max_w(p(596.))
-                        .max_h_full()
-                        .rounded(p(12.))
-                        .overflow_hidden()
-                        .shadow_lg()
-                        .bg(rgb(0xffffff))
-                        .child(header)
-                        .child(div().min_h_0().child(body).overflow_y_scrollbar())
-                        .child(footer)
-                        .test_support(),
-                ),
-        )
+        column()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .overflow_y_scrollbar()
+                    .id("translation-settings-scroll"),
+            )
+            .child(footer)
     }
 }
 
-fn line(label: &'static str, content: impl IntoElement) -> Div {
+fn line(label: &'static str, content: impl IntoElement, colors: &Palette) -> Div {
     row()
         .flex_shrink_0()
-        .child(div().w(p(86.)).text_color(rgb(MUTED)).child(label))
+        .child(div().w(p(86.)).text_color(colors.muted).child(label))
         .child(content)
 }

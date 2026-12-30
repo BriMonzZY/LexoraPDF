@@ -3,8 +3,6 @@ use gpui_kit::component::{scroll::Scrollbar as ListScrollbar, tooltip::Tooltip};
 use reader_app::history::Entry;
 use std::ops::Range;
 
-const RED: u32 = 0xbc393e;
-
 pub(super) struct Panel {
     pub(super) store: History,
     entries: Vec<Entry>,
@@ -113,6 +111,7 @@ impl Reader {
     }
 
     fn history_row(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let colors = palette(cx);
         let sidebar = !self.history.overlay_open;
         let id = entry.id;
         let progress = if self.progress.as_ref().is_some_and(|p| p.id == id) {
@@ -142,8 +141,8 @@ impl Reader {
                     .rounded(p(8.))
                     .flex_shrink_0()
                     .justify_center()
-                    .bg(rgb(0xe9f2ff))
-                    .text_color(rgb(BLUE))
+                    .bg(colors.selected)
+                    .text_color(colors.accent)
                     .child(icon("file-text", 19.)),
             );
         let details = column()
@@ -155,20 +154,20 @@ impl Reader {
                 div()
                     .truncate()
                     .text_size(p(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .child(folder),
             );
         let pages = progress.map(|(page, count)| {
             div()
                 .flex_shrink_0()
                 .text_size(p(12.))
-                .text_color(rgb(BLUE))
+                .text_color(colors.accent)
                 .child(format!("第 {} / {} 页", page + 1, count))
         });
         let date = div()
             .truncate()
             .text_size(p(12.))
-            .text_color(rgb(MUTED))
+            .text_color(colors.muted)
             .child(entry.opened_at.clone());
         let file = if sidebar {
             let tip: SharedString = format!("{}\n{}", path.display(), entry.opened_at).into();
@@ -196,12 +195,12 @@ impl Reader {
             .rounded(p(6.))
             .flex_shrink_0()
             .justify_center()
-            .text_color(rgb(MUTED))
+            .text_color(colors.muted)
             .child(icon("trash", 16.))
             .tooltip(|w, cx| Tooltip::new("删除这条历史记录，保留原 PDF 文件").build(w, cx))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xffeaea)).text_color(rgb(RED)))
+                    .hover(move |s| s.bg(colors.danger_hover).text_color(colors.danger))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.update_history(HistoryCommand::Remove(id), w, cx)
                     }))
@@ -213,13 +212,14 @@ impl Reader {
             .px(p(if sidebar { 14. } else { 21. }))
             .gap(p(if sidebar { 6. } else { 16. }))
             .border_b_1()
-            .border_color(rgb(0xeff3f8))
-            .hover(|s| s.bg(rgb(0xf3f8ff)))
+            .border_color(colors.line)
+            .hover(move |s| s.bg(colors.hover))
             .child(file.test_support())
             .child(remove.test_support())
     }
 
     fn history_content(&self, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let h = &self.history;
         let body = column().relative().flex_1().min_h_0();
         let Some(latest) = h.entries.first() else {
@@ -234,7 +234,7 @@ impl Reader {
                 .items_center()
                 .justify_center()
                 .gap(p(12.))
-                .text_color(rgb(MUTED))
+                .text_color(colors.muted)
                 .child(icon("file-clock", 36.))
                 .child(label);
         };
@@ -246,9 +246,9 @@ impl Reader {
                 .px(p(18.))
                 .rounded(p(6.))
                 .border_1()
-                .border_color(rgb(LINE))
+                .border_color(colors.line)
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xeaf2fa)))
+                .hover(move |s| s.bg(colors.hover))
                 .child("取消")
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.history.confirming = false;
@@ -259,8 +259,8 @@ impl Reader {
                 .h(p(34.))
                 .px(p(18.))
                 .rounded(p(6.))
-                .bg(rgb(RED))
-                .text_color(rgb(0xffffff))
+                .bg(rgb(0xbc393e))
+                .text_color(colors.surface)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(0xa42831)))
                 .child("确认清空")
@@ -282,7 +282,7 @@ impl Reader {
                 )
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(colors.muted)
                         .child("同时清除阅读进度，保留原 PDF 文件。"),
                 )
                 .child(row().mt(p(10.)).gap(p(12.)).child(cancel).child(clear));
@@ -304,6 +304,7 @@ impl Reader {
     }
 
     pub(super) fn history_panel(&self, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let h = &self.history;
         let sidebar = !h.overlay_open;
         let title = row()
@@ -312,8 +313,12 @@ impl Reader {
             .px(p(if sidebar { 14. } else { 21. }))
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(LINE))
-            .child(div().text_color(rgb(BLUE)).child(icon("file-clock", 21.)))
+            .border_color(colors.line)
+            .child(
+                div()
+                    .text_color(colors.accent)
+                    .child(icon("file-clock", 21.)),
+            )
             .child(
                 div()
                     .text_size(p(17.))
@@ -325,7 +330,7 @@ impl Reader {
                     .flex_1()
                     .truncate()
                     .text_size(p(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .child(format!("{} 个文件", h.entries.len())),
             )
             .when(!h.confirming && !h.entries.is_empty() && !h.busy(), |d| {
@@ -336,9 +341,9 @@ impl Reader {
                         .px(p(10.))
                         .rounded(p(5.))
                         .text_size(p(13.))
-                        .text_color(rgb(RED))
+                        .text_color(colors.danger)
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xffeeee)))
+                        .hover(move |s| s.bg(colors.danger_hover))
                         .child("清空记录")
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.history.confirming = true;
@@ -355,7 +360,7 @@ impl Reader {
                         .rounded(p(5.))
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xeaf2fa)))
+                        .hover(move |s| s.bg(colors.hover))
                         .child(icon("close", 17.))
                         .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
                 )
@@ -371,17 +376,17 @@ impl Reader {
                 .px(p(if sidebar { 14. } else { 21. }))
                 .py(p(8.))
                 .flex_shrink_0()
-                .bg(rgb(PAPER))
+                .bg(colors.panel)
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(colors.line)
                 .text_size(p(12.))
-                .text_color(rgb(RED))
+                .text_color(colors.danger)
                 .child(message)
                 .test_support()
         });
         let panel = column()
             .overflow_hidden()
-            .bg(rgb(0xffffff))
+            .bg(colors.surface)
             .child(title)
             .child(self.history_content(cx))
             .children(error);
@@ -393,7 +398,7 @@ impl Reader {
                 .flex_shrink_0()
                 .rounded(p(10.))
                 .border_1()
-                .border_color(rgb(LINE));
+                .border_color(colors.line);
         }
         div()
             .absolute()
@@ -408,7 +413,7 @@ impl Reader {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .bg(rgba(0x142e4b48))
+                    .bg(colors.backdrop)
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx))),
             )
             .child(

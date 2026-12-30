@@ -246,7 +246,7 @@ def translation():
             trace = run(
                 name, doc,
                 [
-                    "click id:translation-settings",
+                    "click id:settings", "click id:translation-settings",
                     "click id:base-url", "key ctrl-a", f"type {server.base_url}/",
                     "click id:model", "key ctrl-a", f"type {MODEL}",
                     "click id:api-key", f"type {TOKEN}",
@@ -608,7 +608,7 @@ def translation():
             "find id:translation-popup",
             "key escape",
             "key escape",
-            "click id:translation-settings",
+            "click id:settings", "click id:translation-settings",
             "click id:target-language",
             "click label:英语",
             "click id:save-settings",

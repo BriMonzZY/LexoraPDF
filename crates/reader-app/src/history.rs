@@ -1,5 +1,5 @@
 //! History and progress use the same FIFO. A reopen must see the preceding save.
-use crate::settings::StoredProfile;
+use crate::settings::{StoredProfile, ThemePreference};
 use anyhow::{Context, Result};
 use reader_core::ReadingProgress;
 use std::{
@@ -47,6 +47,8 @@ pub struct Recorded {
 }
 
 pub trait HistoryStore {
+    fn theme(&mut self) -> Result<ThemePreference>;
+    fn save_theme(&mut self, theme: ThemePreference) -> Result<()>;
     fn profile(&mut self) -> Result<Option<StoredProfile>>;
     /// Replace the one active profile and return the superseded credential reference.
     fn replace_profile(&mut self, profile: &StoredProfile) -> Result<Option<String>>;

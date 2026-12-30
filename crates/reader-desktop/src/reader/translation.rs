@@ -15,7 +15,7 @@ impl Reader {
         w.focus(&self.focus, cx);
         self.history.hide();
         if enabled && !self.settings.active.ready() {
-            self.open_settings(true, w, cx);
+            self.open_settings(settings::Page::Translation, true, w, cx);
             return;
         }
         self.auto_translate_pref = enabled;
@@ -83,6 +83,7 @@ impl Reader {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
+        let colors = palette(cx);
         if self.history.overlay_open || !self.auto_translate || !self.selection_ready() {
             return None;
         }
@@ -104,7 +105,7 @@ impl Reader {
             .h_full()
             .gap(p(7.))
             .pl(p(14.))
-            .child(icon("languages", 18.).text_color(rgb(BLUE)))
+            .child(icon("languages", 18.).text_color(colors.accent))
             .child(
                 div().font_weight(FontWeight::SEMIBOLD).child(
                     reader_app::settings::language(&self.settings.active.profile().target)
@@ -116,8 +117,8 @@ impl Reader {
                     .rounded(p(5.))
                     .px(p(6.))
                     .py(p(2.))
-                    .bg(rgb(0xe9f3ff))
-                    .text_color(rgb(0x135fae))
+                    .bg(colors.selected)
+                    .text_color(colors.accent)
                     .text_size(p(11.))
                     .child("AI 翻译"),
             )
@@ -132,9 +133,9 @@ impl Reader {
             .child(title)
             .when(ready, |d| {
                 let (label, glyph, color) = if self.translation_copied {
-                    ("已复制", "check", 0x00835c)
+                    ("已复制", "check", colors.success)
                 } else {
-                    ("复制译文", "copy", BLUE)
+                    ("复制译文", "copy", colors.accent)
                 };
                 d.child(
                     button(
@@ -148,16 +149,23 @@ impl Reader {
                     .role(Role::Button)
                     .aria_label(label)
                     .border_0()
-                    .bg(rgb(0xffffff))
-                    .text_color(rgb(color))
+                    .bg(colors.surface)
+                    .text_color(color)
                     .h(p(28.))
                     .test_support(),
                 )
             })
             .when(matches!(state, TranslationState::Failed(_)), |d| {
                 d.child(
-                    button("fix-translation", "设置", "", Action::Settings, true, cx)
-                        .test_support(),
+                    button(
+                        "fix-translation",
+                        "设置",
+                        "",
+                        Action::TranslationSettings,
+                        true,
+                        cx,
+                    )
+                    .test_support(),
                 )
                 .child(
                     button(
@@ -183,8 +191,8 @@ impl Reader {
                 .role(Role::Button)
                 .aria_label("关闭译文")
                 .border_0()
-                .bg(rgb(0xffffff))
-                .text_color(rgb(MUTED))
+                .bg(colors.surface)
+                .text_color(colors.muted)
                 .h(p(28.))
                 .test_support(),
             );
@@ -195,7 +203,7 @@ impl Reader {
             .text_size(p(font_size))
             .line_height(p(line_height(font_size)))
             .whitespace_normal()
-            .text_color(rgb(if ready { INK } else { MUTED }))
+            .text_color(if ready { colors.ink } else { colors.muted })
             .child(
                 div()
                     .id("translation-text")
@@ -225,9 +233,9 @@ impl Reader {
                 .h(p(r.h))
                 .rounded(p(12.))
                 .shadow_lg()
-                .bg(rgb(0xffffff))
+                .bg(colors.surface)
                 .border_1()
-                .border_color(rgb(0xbecfe2))
+                .border_color(colors.line)
                 .overflow_hidden()
                 .occlude()
                 .cursor_default()
@@ -240,7 +248,7 @@ impl Reader {
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(header)
-                .child(div().h(p(1.)).bg(rgb(0xe3ebf4)).flex_shrink_0())
+                .child(div().h(p(1.)).bg(colors.line).flex_shrink_0())
                 // Keep margins outside the scroll content so the last line
                 // is reachable and the scrollbar stays clear of resize handles.
                 .child(div().flex_1().min_h_0().m(p(BODY_PADDING)).child(body))

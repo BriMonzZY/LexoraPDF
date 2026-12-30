@@ -4,7 +4,6 @@ use gpui_kit::{base::A11yDisabledExt, component::tooltip::Tooltip};
 
 const MARK: &[u8] = include_bytes!("../../../../resources/LexoraPDF.svg");
 const WELCOME: &[u8] = include_bytes!("../../../../resources/welcome.svg");
-const TRANSLATE_ON: u32 = 0x0b4b96;
 
 fn art(bytes: &[u8]) -> Img {
     img(Arc::new(Image::from_bytes(
@@ -45,13 +44,15 @@ pub(super) fn button(
     enabled: bool,
     cx: &Context<Reader>,
 ) -> Stateful<Div> {
+    let colors = palette(cx);
     let accent =
         matches!(action, Action::Submit | Action::RetryTranslation) || id == "open-primary";
     let tip = match action {
         Action::Open => "打开 PDF  ·  Ctrl + O",
         Action::Print { .. } => "打印  ·  Ctrl + P，按住 Shift 点击可打印当前页",
         Action::History => "历史记录  ·  Ctrl + H",
-        Action::Settings => "翻译设置  ·  Ctrl + ,",
+        Action::Settings => "软件设置  ·  Ctrl + ,",
+        Action::TranslationSettings => "翻译设置",
         Action::Find => "搜索文档  ·  Ctrl + F",
         Action::CloseFind => "关闭搜索  ·  Esc",
         Action::MatchCase => "区分大小写",
@@ -77,32 +78,45 @@ pub(super) fn button(
         Action::Fit => "适合宽度  ·  Ctrl + 2",
         Action::Submit => "确认密码  ·  Enter",
     };
-    button_face(div().id(id), title, glyph, accent.then_some(BLUE), enabled)
-        .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
-        .when(enabled, |d| {
-            d.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                let action = match action {
-                    Action::Print { .. } => Action::Print {
-                        current: e.modifiers().shift,
-                    },
-                    Action::Rotate { clockwise, .. } => Action::Rotate {
-                        clockwise,
-                        all: e.modifiers().shift,
-                    },
-                    other => other,
-                };
-                s.command(action, w, cx)
-            }))
-        })
+    button_face(
+        div().id(id),
+        title,
+        glyph,
+        accent.then_some(colors.primary),
+        enabled,
+        &colors,
+    )
+    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+    .when(enabled, |d| {
+        d.on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+            let action = match action {
+                Action::Print { .. } => Action::Print {
+                    current: e.modifiers().shift,
+                },
+                Action::Rotate { clockwise, .. } => Action::Rotate {
+                    clockwise,
+                    all: e.modifiers().shift,
+                },
+                other => other,
+            };
+            s.command(action, w, cx)
+        }))
+    })
 }
 
 fn button_face<T: Styled + ParentElement + StatefulInteractiveElement + FluentBuilder>(
     control: T,
     title: &'static str,
     glyph: &'static str,
-    accent: Option<u32>,
+    accent: Option<Rgba>,
     enabled: bool,
+    colors: &Palette,
 ) -> T {
+    let (hover, pressed) = if accent.is_some() {
+        (colors.primary_hover, colors.primary_pressed)
+    } else {
+        (colors.hover, colors.pressed)
+    };
     control
         .flex()
         .flex_row()
@@ -113,30 +127,29 @@ fn button_face<T: Styled + ParentElement + StatefulInteractiveElement + FluentBu
         .gap(p(6.))
         .px(p(8.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(PAPER))
+        .border_color(colors.line)
+        .bg(colors.panel)
         .rounded(p(6.))
         .when(!glyph.is_empty(), |d| d.child(icon(glyph, 16.)))
         .when(!title.is_empty(), |d| d.child(title))
         .when_some(accent, |d, color| {
-            d.bg(rgb(color))
-                .border_color(rgb(color))
-                .text_color(rgb(0xffffff))
+            d.bg(color).border_color(color).text_color(rgb(0xffffff))
         })
         .when(!enabled, |d| d.opacity(0.48))
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(rgb(if accent.is_some() { 0x075ab2 } else { 0xe2edfa })))
-                .active(move |s| s.bg(rgb(if accent.is_some() { 0x06478b } else { 0xd2e6fd })))
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
         })
 }
 
-fn divider() -> Div {
-    div().w(p(1.)).h(p(18.)).mx(p(3.)).bg(rgb(LINE))
+fn divider(colors: &Palette) -> Div {
+    div().w(p(1.)).h(p(18.)).mx(p(3.)).bg(colors.line)
 }
 
 impl Reader {
     fn toolbar(&self, cx: &Context<Self>, width: f64) -> Div {
+        let colors = palette(cx);
         let wide = width >= 1020.;
         let compact = width < 810. && self.view.is_some();
         let gap = if compact { 2. } else { 6. };
@@ -176,9 +189,9 @@ impl Reader {
         .test_support()
         .a11y_disabled(!can_print);
         let active = |d: Stateful<Div>| {
-            d.bg(rgb(0xe0efff))
-                .border_color(rgb(0xb6d5f9))
-                .text_color(rgb(BLUE))
+            d.bg(colors.selected)
+                .border_color(colors.selected_border)
+                .text_color(colors.accent)
         };
         let history = || {
             tool(
@@ -197,19 +210,15 @@ impl Reader {
             .test_support()
         };
         let settings = tool(
-            "translation-settings",
-            if self.view.is_none() {
-                "翻译设置"
-            } else {
-                ""
-            },
+            "settings",
+            if self.view.is_none() { "设置" } else { "" },
             "settings",
             Action::Settings,
             true,
             cx,
         )
         .role(Role::Button)
-        .aria_label("翻译设置")
+        .aria_label("软件设置")
         .test_support();
         let Some(v) = &self.view else {
             return bar
@@ -232,8 +241,9 @@ impl Reader {
             base::Switch::new("auto-translate"),
             if wide { "划词翻译" } else { "" },
             "languages",
-            self.auto_translate.then_some(TRANSLATE_ON),
+            self.auto_translate.then_some(colors.translate_on),
             true,
+            &colors,
         )
         .when(compact, |d| d.min_w(p(26.)).px(p(4.)))
         .accessibility_label("划词翻译")
@@ -256,7 +266,7 @@ impl Reader {
                     .test_support(),
             )
             .child(history())
-            .when(!compact, |d| d.child(divider()))
+            .when(!compact, |d| d.child(divider(&colors)))
             .child(translate)
             .child(settings);
         let nav = row()
@@ -276,7 +286,7 @@ impl Reader {
             )
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .mr(p(3.))
                     .child(format!("/  {}", v.count())),
             )
@@ -328,7 +338,7 @@ impl Reader {
                     .when(self.find.visible, active)
                     .test_support(),
             )
-            .when(!compact, |d| d.child(divider()))
+            .when(!compact, |d| d.child(divider(&colors)))
             .child(tool(
                 "minus",
                 "",
@@ -346,7 +356,7 @@ impl Reader {
                     .justify_center()
                     .cursor_pointer()
                     .tooltip(|w, cx| Tooltip::new("恢复 100%  ·  Ctrl + 0").build(w, cx))
-                    .hover(|s| s.bg(rgb(0xdfebf7)))
+                    .hover(move |s| s.bg(colors.hover))
                     .child(zoom)
                     .on_click(cx.listener(|s, _, w, cx| s.command(Action::Actual, w, cx))),
             )
@@ -369,13 +379,14 @@ impl Reader {
                 )
                 .when(v.zoom == Zoom::Width, active),
             )
-            .when(!compact, |d| d.child(divider()))
+            .when(!compact, |d| d.child(divider(&colors)))
             .child(tool("close", "", "close", Action::Close, true, cx));
         bar = bar.child(left).child(nav).child(scale);
         bar
     }
 
     fn search_bar(&self, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let found = !self.find.matches.is_empty();
         let pages = self.view.as_ref().map_or(0, Layout::count);
         row()
@@ -396,9 +407,9 @@ impl Reader {
                 button("case", "", "case-sensitive", Action::MatchCase, true, cx).when(
                     self.find.match_case,
                     |d| {
-                        d.bg(rgb(0xe0efff))
-                            .border_color(rgb(BLUE))
-                            .text_color(rgb(BLUE))
+                        d.bg(colors.selected)
+                            .border_color(colors.accent)
+                            .text_color(colors.accent)
                     },
                 ),
             )
@@ -406,7 +417,7 @@ impl Reader {
                 div()
                     .min_w(p(86.))
                     .text_center()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .text_size(p(13.))
                     .child(self.find.status(pages)),
             )
@@ -426,7 +437,7 @@ impl Reader {
                 found,
                 cx,
             ))
-            .child(divider())
+            .child(divider(&colors))
             .child(button(
                 "close-find",
                 "",
@@ -438,6 +449,7 @@ impl Reader {
     }
 
     fn empty(&self, cx: &Context<Self>) -> Div {
+        let colors = palette(cx);
         let body = column()
             .flex_1()
             .min_w_0()
@@ -445,9 +457,9 @@ impl Reader {
             .justify_center()
             .gap(p(13.))
             .rounded(p(10.))
-            .bg(rgb(PAPER))
+            .bg(colors.panel)
             .border_1()
-            .border_color(rgb(LINE));
+            .border_color(colors.line);
         if self.locked {
             return body
                 .child(icon("file-text", 34.))
@@ -489,7 +501,7 @@ impl Reader {
             .child(
                 div()
                     .text_size(p(14.))
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .text_center()
                     .child("将文件拖到此处，或按 Ctrl + O 选择本地文件"),
             )
@@ -509,7 +521,7 @@ impl Reader {
             .child(div().h(p(25.)))
     }
 
-    fn status(&self, wide: bool) -> Div {
+    fn status(&self, wide: bool, colors: &Palette) -> Div {
         let mut status = row()
             .w_full()
             .h(p(FOOT))
@@ -517,7 +529,7 @@ impl Reader {
             .justify_between()
             .px(p(17.))
             .text_size(p(12.))
-            .text_color(rgb(MUTED));
+            .text_color(colors.muted);
         if let Some(v) = &self.view {
             let i = v.current();
             let size = v.size(i);
@@ -559,20 +571,20 @@ impl Reader {
                         .child(icon("file-text", 14.))
                         .child(format!("第 {} 页，共 {} 页", i + 1, v.count()))
                         .when(wide, |d| {
-                            d.child(divider())
+                            d.child(divider(colors))
                                 .child(format!("{:.0} × {:.0} pt", size.w, size.h))
                                 .when(angle != 0, |row| {
-                                    row.child(divider()).child(format!("旋转 {angle}°"))
+                                    row.child(divider(colors)).child(format!("旋转 {angle}°"))
                                 })
                         }),
                 )
                 .child(
                     div()
-                        .text_color(rgb(if self.copied && self.printing.status.is_none() {
-                            0x00835c
+                        .text_color(if self.copied && self.printing.status.is_none() {
+                            colors.success
                         } else {
-                            MUTED
-                        }))
+                            colors.muted
+                        })
                         .child(detail),
                 );
         } else {
@@ -599,13 +611,14 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = palette(cx);
         self.prepare(w, cx);
         let wide = num(w.viewport_size().width) > 825.;
         let title = TitleBar::new()
             .h(p(TITLE_BAR_HEIGHT))
-            .bg(rgb(0xeff5fa))
+            .bg(colors.window)
             .border_0()
-            .text_color(rgb(INK))
+            .text_color(colors.ink)
             .child(
                 row()
                     .flex_shrink_0()
@@ -621,7 +634,7 @@ impl Render for Reader {
                     .px(p(20.))
                     .text_center()
                     .truncate()
-                    .text_color(rgb(MUTED))
+                    .text_color(colors.muted)
                     .when_some(self.document_name(), |d, name| d.child(name)),
             );
         // Scrolling can move text under a stationary pointer. Also restore
@@ -646,8 +659,8 @@ impl Render for Reader {
             .id("reader")
             .size_full()
             .track_focus(&self.focus)
-            .bg(rgb(0xeff5fa))
-            .text_color(rgb(INK))
+            .bg(colors.window)
+            .text_color(colors.ink)
             .text_size(p(14.))
             .font_family("Microsoft YaHei UI")
             .on_action(cx.listener(Self::copy_selection))
@@ -675,8 +688,8 @@ impl Render for Reader {
                         d.child(self.history_panel(cx))
                     }),
             )
-            .child(self.status(wide))
+            .child(self.status(wide, &colors))
             .children(self.popup_drag_layer(cx))
-            .children(self.settings_panel(num(w.viewport_size().height), cx))
+            .children(self.settings_panel(w, cx))
     }
 }

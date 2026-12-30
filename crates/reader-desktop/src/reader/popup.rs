@@ -203,6 +203,7 @@ impl Reader {
     }
 
     pub(super) fn resize_handles(r: Rect, cx: &Context<Self>) -> [impl IntoElement + use<>; 8] {
+        let colors = palette(cx);
         use ResizeEdge::*;
         [
             (Top, "resize-top"),
@@ -228,8 +229,8 @@ impl Reader {
                     .bottom_0()
                     .right_0()
                     .size(p(19.))
-                    .text_color(rgb(0x94aac2))
-                    .hover(|s| s.text_color(rgb(BLUE)))
+                    .text_color(colors.muted)
+                    .hover(move |s| s.text_color(colors.accent))
                     .child(icon("resize-corner", 14.)),
             };
             d.id(id)
