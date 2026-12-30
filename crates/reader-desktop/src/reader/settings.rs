@@ -86,6 +86,7 @@ struct Form {
     remember: bool,
     activate: bool,
     draft: Settings,
+    dirty: bool,
     new_key: bool,
     confirming: bool,
     saving: bool,
@@ -149,6 +150,7 @@ impl Form {
     }
 
     fn edited(&mut self) {
+        self.dirty = true;
         self.confirming = false;
         self.notice = None;
     }
@@ -324,6 +326,7 @@ impl Reader {
             remember: draft.remembered(),
             activate,
             draft,
+            dirty: false,
             new_key: false,
             confirming: false,
             saving: false,

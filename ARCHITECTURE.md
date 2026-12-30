@@ -107,7 +107,9 @@ LexoraPDF/
 
 [主题](crates/reader-desktop/src/reader/theme.rs)参考 [Argus 的界面配色](https://github.com/Ray-lea/Argus/blob/2c792ae3513fa513900fd7c48dc7357c405f6bff/src-gpui/src/frontend/theme.rs)。启动时存储线程先读取 SQLite 独立表 `preferences` 的 `theme` 项，首帧按用户偏好设置 GPUI 组件和自绘控件。缺省值为跟随系统，窗口外观变化时根据偏好重新决定明暗模式。手动切换立即重绘，并通过存储队列按顺序写入，不影响翻译配置、PDF 位图或缩略图缓存。
 
-[更新检查](crates/reader-ai/src/updates.rs)参考 [Argus 的便携版更新流程](https://github.com/Ray-lea/Argus/blob/2c792ae3513fa513900fd7c48dc7357c405f6bff/docs/guide/settings/updates.md)。手动检查时，Tokio 后台任务通过独立 HTTPS 客户端访问 LexoraPDF 的 [GitHub 最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，比较发布标签与构建时的 `CARGO_PKG_VERSION`。客户端禁用重定向，限制响应大小和等待时间，不读取翻译密钥和文档数据。发现更新时，用户可点击“前往下载”打开固定的项目发布页。
+[检查与下载](crates/reader-ai/src/updates.rs)参考 [Argus 的后台下载流程](https://github.com/Ray-lea/Argus/blob/HEAD/docs/guide/settings/updates.md)。用户手动检查时，Tokio 后台任务通过独立 HTTPS 客户端访问 LexoraPDF 的 [GitHub 最新正式版接口](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，按 SemVer 比较发布标签与构建时的 `CARGO_PKG_VERSION`。客户端不读取翻译密钥和文档数据。版本响应上限为 1 MiB，禁止跳转。发现更高的正式版后，客户端按资源 ID 从本仓库下载唯一匹配的 x64 ZIP，最多接受一次到指定 GitHub 资源域名的 HTTPS 跳转，通过 watch 通道报告进度。下载上限为 96 MiB，长度和 SHA-256 必须与 GitHub 返回的元数据一致。摘要用于校验文件完整性，发布来源依赖 GitHub 和 HTTPS，未单独验证发布者签名。
+
+[Windows 原地更新](crates/reader-desktop/src/updater.rs)在程序同目录创建临时目录，只提取两个固定文件，检查 x64 PE 类型以及程序版本资源。替换前再次确认没有打印任务或未保存的翻译设置，用独占锁防止多个进程同时替换。Windows 允许重命名正在使用的映像，旧程序和 DLL 因此可以先移入临时目录，再将新文件移到原路径。替换或创建新进程失败时按逆序恢复旧文件。安装版仅在登记目录与当前程序目录一致时更新卸载项的显示版本。旧进程正常保存进度并退出，新进程等待旧进程释放文件、清理备份，然后使用当前 PDF 路径重新打开文档。
 
 ### 从打开文件到显示一页
 

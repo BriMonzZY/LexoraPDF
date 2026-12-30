@@ -10,8 +10,14 @@ enum Update {
     Idle,
     Checking,
     Current,
-    Available(String),
+    Downloading(String, u8),
     Failed(&'static str),
+}
+
+impl Update {
+    fn busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading(..))
+    }
 }
 
 #[derive(Default)]
@@ -66,22 +72,76 @@ impl Reader {
         }));
     }
 
+    fn restart_blocked(&self) -> Option<&'static str> {
+        if self.printing.busy {
+            Some("请在打印结束后更新。")
+        } else if self
+            .settings
+            .form
+            .as_ref()
+            .is_some_and(|f| f.dirty || f.busy())
+        {
+            Some("请先保存或取消翻译设置，再检查更新。")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn check_updates(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings.general.update = Update::Failed("仅支持 Windows x64 更新。");
+        cx.notify();
+    }
+
+    #[cfg(windows)]
     fn check_updates(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.settings.general.update, Update::Checking) {
+        if self.settings.general.update.busy() || self.restart_blocked().is_some() {
             return;
         }
         self.settings.general.update = Update::Checking;
         cx.notify();
-        let reply = self.commands.background.spawn(updates::check(VERSION));
-        cx.spawn_in(w, async move |weak, cx| {
-            let update = match reply.await {
-                Ok(Ok(Some(version))) => Update::Available(version),
-                Ok(Ok(None)) => Update::Current,
-                Ok(Err(message)) => Update::Failed(message),
-                Err(_) => Update::Failed("检查更新失败，请稍后重试。"),
+        let (progress, mut rx) = tokio::sync::watch::channel(None);
+        let reply = self.commands.background.spawn(async move {
+            let package = updates::check_and_download(VERSION, |version, percent| {
+                let _ = progress.send(Some((version.to_owned(), percent)));
+            })
+            .await?;
+            let Some(package) = package else {
+                return Ok(None);
             };
-            let _ = weak.update_in(cx, |s, _, cx| {
-                s.settings.general.update = update;
+            tokio::task::spawn_blocking(move || crate::updater::stage(package))
+                .await
+                .map_err(|_| "无法解压更新包。")?
+                .map(Some)
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            while rx.changed().await.is_ok() {
+                if let Some((version, percent)) = rx.borrow_and_update().clone() {
+                    let _ = weak.update_in(cx, |s, _, cx| {
+                        s.settings.general.update = Update::Downloading(version, percent);
+                        cx.notify();
+                    });
+                }
+            }
+            let result = reply.await;
+            let _ = weak.update_in(cx, |s, w, cx| {
+                s.settings.general.update = match result {
+                    Ok(Ok(Some(staged))) => {
+                        // Recheck after downloading: printing or a settings draft may have started.
+                        if s.restart_blocked().is_some() {
+                            Update::Idle
+                        } else if let Err(reason) = staged.install(s.file.as_deref()) {
+                            Update::Failed(reason)
+                        } else {
+                            s.finish_reading();
+                            w.remove_window();
+                            return;
+                        }
+                    }
+                    Ok(Ok(None)) => Update::Current,
+                    Ok(Err(message)) => Update::Failed(message),
+                    Err(_) => Update::Failed("更新失败，请稍后重试。"),
+                };
                 cx.notify();
             });
         })
@@ -161,13 +221,23 @@ impl Reader {
     fn update_row(&self, small: bool, cx: &Context<Self>) -> Div {
         let colors = palette(cx);
         let update = &self.settings.general.update;
-        let checking = matches!(update, Update::Checking);
+        let blocked = self.restart_blocked().filter(|_| !update.busy());
+        let disabled = update.busy() || blocked.is_some();
         let (message, color) = match update {
-            Update::Idle => ("通过 GitHub 检查最新正式版".into(), colors.muted),
+            Update::Idle => ("发现新版后将自动下载并重启".into(), colors.muted),
             Update::Checking => ("正在检查更新…".into(), colors.muted),
             Update::Current => ("已是最新版本".into(), colors.success),
-            Update::Available(version) => (format!("发现新版本 v{version}"), colors.success),
+            Update::Downloading(version, 100) => {
+                (format!("正在校验 v{version}，即将重启…"), colors.muted)
+            }
+            Update::Downloading(version, percent) => {
+                (format!("正在下载 v{version}  {percent}%"), colors.muted)
+            }
             Update::Failed(message) => (message.to_string(), colors.danger),
+        };
+        let (message, color) = match blocked {
+            Some(reason) => (reason.to_owned(), colors.muted),
+            None => (message, color),
         };
         let check = row()
             .id("check-updates")
@@ -180,19 +250,19 @@ impl Reader {
             .text_color(rgb(0xffffff))
             .bg(colors.primary)
             .child(icon("refresh-cw", 15.))
-            .child(if checking {
-                "检查中…"
-            } else {
-                "检查更新"
+            .child(match update {
+                Update::Checking => "检查中…",
+                Update::Downloading(..) => "更新中…",
+                _ => "检查更新",
             })
-            .when(checking, |d| d.opacity(0.6))
-            .when(!checking, |d| {
+            .when(disabled, |d| d.opacity(0.6))
+            .when(!disabled, |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(colors.primary_hover))
                     .on_click(cx.listener(|s, _, w, cx| s.check_updates(w, cx)))
             })
             .test_support()
-            .a11y_disabled(checking);
+            .a11y_disabled(disabled);
         row()
             .gap(p(10.))
             .p(p(if small { 12. } else { 18. }))
@@ -222,12 +292,12 @@ impl Reader {
                             .test_support(),
                     ),
             )
-            .when(matches!(update, Update::Available(_)), |d| {
+            .when(!disabled && matches!(update, Update::Failed(_)), |d| {
                 d.child(
                     row()
                         .id("open-release")
                         .role(Role::Button)
-                        .aria_label("前往下载")
+                        .aria_label("手动下载")
                         .h(p(34.))
                         .gap(p(4.))
                         .px(p(6.))
@@ -235,7 +305,7 @@ impl Reader {
                         .text_color(colors.accent)
                         .cursor_pointer()
                         .hover(move |s| s.bg(colors.hover))
-                        .child("前往下载")
+                        .child("手动下载")
                         .child(icon("arrow-up-right", 15.))
                         .on_click(|_, _, cx| cx.open_url(updates::RELEASE_PAGE))
                         .test_support(),

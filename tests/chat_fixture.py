@@ -83,6 +83,17 @@ class Chat(BaseHTTPRequestHandler):
             self.path, "Authorization" in self.headers,
             self.headers.get("User-Agent"), self.headers.get("Accept"),
         ))
+        if self.path == "/releases/assets/42" and self.server.package is not None:
+            data = self.server.package
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            mid = len(data) // 2
+            self.wfile.write(data[:mid])
+            time.sleep(self.server.package_delay)
+            self.wfile.write(data[mid:])
+            return
         if not self.server.releases:
             self.respond(404, {})
             return
@@ -134,6 +145,8 @@ def local_chat(*, slow_first=False, delay=True, reply=None):
             server.calls = []
             server.releases = []
             server.update_calls = []
+            server.package = None
+            server.package_delay = 0
             server.reply = reply
             server.delay = delay
             server.slow_first = slow_first

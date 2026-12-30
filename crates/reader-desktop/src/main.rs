@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod reader;
+#[cfg(windows)]
+mod updater;
 use gpui_kit::{component::TitleBar, *};
 use reader::Reader;
 use std::borrow::Cow;
@@ -47,6 +49,8 @@ impl AssetSource for ReaderAssets {
 }
 
 fn main() {
+    #[cfg(windows)]
+    updater::finish_restart();
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let provider = reader_ai::ChatCompletions::default();
     let (commands, updates, background) = reader_app::start(reader_pdf::run, provider);

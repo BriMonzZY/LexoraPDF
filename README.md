@@ -31,8 +31,8 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 
 从 [发布页](https://github.com/BriMonzZY/LexoraPDF/releases/latest) 选择安装版或便携版。两者都需要 Windows x64、Direct3D 11 和 Microsoft Visual C++ x64 运行库，都附带 `example.pdf` 供试读。
 
-- 使用**安装版**时，运行 `LexoraPDF-x64-Setup.exe`，按提示安装到当前账户。默认目录为 `%LOCALAPPDATA%\Programs\LexoraPDF`，安装后可以从开始菜单启动。升级时请先退出阅读器，再运行新版安装包并沿用原目录。
-- 使用**便携版**时，将 `LexoraPDF-x64.zip` 整体解压，双击 `LexoraPDF.exe`。保留程序同目录下的 `pdfium.dll`。
+- 使用**安装版**时，运行文件名以 `Setup.exe` 结尾的安装包，按提示安装到当前账户。默认目录为 `%LOCALAPPDATA%\Programs\LexoraPDF`，安装后可以从开始菜单启动。手动升级时请先退出阅读器，再运行新版安装包并沿用原目录。
+- 使用**便携版**时，将 x64 ZIP 整体解压，双击 `LexoraPDF.exe`。保留程序同目录下的 `pdfium.dll`。
 
 ### 卸载与清除数据
 
@@ -57,7 +57,7 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 | 选择文字 | 鼠标移到可选文字上时显示 I 形光标。按住左键正向或反向拖选，可跨行和跨页。双击可选英文单词或单个汉字。按 Ctrl + C 复制选区原文。 |
 | 软件设置 | 点击工具栏齿轮或按 Ctrl + 逗号，左侧可切换“通用设置”和“翻译设置”。按 Esc 关闭。 |
 | 主题 | 在“通用设置”中选择“跟随系统”（默认）、“浅色”或“深色”。切换后立即生效并自动保存，PDF 页面和缩略图保留原色。 |
-| 检查更新 | 在“通用设置”中点击“检查更新”，查询 GitHub 上的最新正式版。发现新版时，点击“前往下载”打开发布页。 |
+| 检查更新 | 在“通用设置”中点击“检查更新”。发现更新的正式版后，阅读器会显示下载进度，校验通过后自动覆盖当前版本并重启。 |
 | 划词翻译 | 已配置 API Key 时默认开启。点击顶栏“划词翻译”按钮可切换开关，深蓝色表示已开启。拖选或双击文字，松开左键即可查看译文。在浮窗内拖选文字后按 Ctrl + C 复制所选译文。点击“复制译文”可复制全文。按 Esc 关闭浮窗，再按一次清除选区。 |
 | 调整译文浮窗 | 按住顶部标题栏拖动浮窗，拖动边缘或角落调整大小。双击边缘或角落可恢复自动位置和大小。下次划词时重新适配。 |
 | 切换目录 | 点击打印按钮右侧的侧栏图标显示或隐藏目录。在侧栏顶部切换“缩略图”和“目录树”。两个列表都支持滚轮、拖动滑块和点击轨道，滚动列表时正文保持原位。 |
@@ -66,7 +66,9 @@ LexoraPDF 是一款用 Rust 开发的 Windows 原生 PDF 阅读器。
 
 随包的 `example.pdf` 包含三级书签。在“目录树”中展开“行长对比”，或点击“段落与留白”试用页内定位。未嵌入书签的 PDF 会显示“此 PDF 没有书签”，可切回缩略图浏览。
 
-主题可离线切换。只有点击“检查更新”时，阅读器才会向 GitHub 查询版本。检查时不会发送 PDF 内容、阅读历史或翻译密钥，也不会自动下载安装包。
+主题可离线切换。只有点击“检查更新”时，阅读器才会向 GitHub 查询版本。更新请求不会发送 PDF 内容、阅读历史或翻译密钥。
+
+**安装版和便携版都支持原地更新。** 更新前请完成打印、保存或取消翻译设置草稿，并确保程序目录可写。阅读器会校验下载包的大小、SHA-256、架构和版本号，只替换 `LexoraPDF.exe` 和 `pdfium.dll`，保留文档和用户数据。重启后会重新打开当前 PDF，加密文档需要重新输入密码。更新失败时可重试或点击“手动下载”前往发布页。
 
 ![软件设置中的主题与更新](docs/settings/general.png)
 
@@ -129,6 +131,8 @@ cargo test --locked --workspace
 
 发布新版本前，将根目录 `Cargo.toml` 中的 `workspace.package.version` 与发布标签对应（例如 `0.3.1` 对应 `v0.3.1`），同步更新 `Cargo.lock`。程序文件属性、安装包和更新检查均使用该版本号。打包脚本校验 DLL 的 SHA-256，构建不带测试驱动的 Release，并输出 `dist/LexoraPDF-x64` 与同名 ZIP。
 
+请在 GitHub 正式版中上传一份脚本生成的 ZIP，可保留文件名 `LexoraPDF-x64.zip` 或改为 `LexoraPDF_<版本号>_x64.zip`（如 `LexoraPDF_0.3.1_x64.zip`）。应用内更新依赖 GitHub 为该文件提供的 `sha256:` 摘要。仅发布安装程序时，用户需要手动下载。
+
 要同时生成 `dist/LexoraPDF-x64-Setup.exe`，运行以下命令。
 
 ```powershell
@@ -139,7 +143,7 @@ cargo test --locked --workspace
 
 在尚未安装 LexoraPDF 的 Windows 测试账户中运行 `python tests/windows_installer.py`，验证安装、覆盖更新、阅读样例、卸载和数据清除。测试临时注册当前账户的卸载项及开始菜单快捷方式，阅读和清除操作使用独立的临时数据目录。窗口测试所用的 Python 与开发依赖见 [验证记录](docs/phase1.md)。
 
-在 Windows 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/settings_smoke.py`。测试使用临时配置和本地 HTTPS 服务验证主题保存、检查更新和翻译设置，无需真实 API 密钥。
+在 Windows 桌面上，先执行 `cargo build --locked --features ui-test`，再运行 `python tests/settings_smoke.py` 和 `python tests/update_smoke.py`。测试使用临时配置和本地 HTTPS 服务验证主题保存、更新进度、校验失败和翻译设置，无需真实 API 密钥。完整更新测试只替换临时目录中的程序副本，并检查重启后能否恢复阅读位置。
 
 在带有打印机的 Windows 11 桌面上，使用同一测试构建运行 `python tests/windows_print_preview.py` 可验证系统预览、翻页、取消和再次打开。测试不会提交打印任务。
 
@@ -150,7 +154,7 @@ cargo test --locked --workspace
 | [reader-core](crates/reader-core/src/lib.rs) | 页面尺寸、位图上限、命中点和选区数据。 |
 | [reader-view-logic](crates/reader-view-logic/src/lib.rs) | 连续布局、可见页、定点缩放、页面旋转、书签层级和页内定位。 |
 | [reader-app](crates/reader-app/src/lib.rs) | 文档接口、Tokio 调度、逐页搜索、翻译请求校验和会话缓存。 |
-| [reader-ai](crates/reader-ai/src/lib.rs) | 通过 HTTPS 调用 Chat Completions，校验译文、分类错误，使用 Windows DPAPI 保护可选的本机凭据。通过独立客户端查询 GitHub 正式版。 |
+| [reader-ai](crates/reader-ai/src/lib.rs) | 通过 HTTPS 调用 Chat Completions，校验译文、分类错误，使用 Windows DPAPI 保护可选的本机凭据。通过独立客户端查询 GitHub 正式版、下载并校验更新包。 |
 | [reader-store](crates/reader-store/src/lib.rs) | 在专用线程中迁移 SQLite 数据库，管理阅读历史、进度、主题和翻译配置。 |
 | [reader-pdf](crates/reader-pdf/src/lib.rs) | 文档线程独占 PDFium，通过绝对路径加载 DLL，渲染 BGRA，读取书签、页内目标、文字和行框。 |
 | [LexoraPDF](crates/reader-desktop/src/reader) | GPUI Kit 组件、窗口事件、缩略图与目录树、缓存、选区和搜索高亮。 |

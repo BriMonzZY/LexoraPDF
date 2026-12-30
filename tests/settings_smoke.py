@@ -77,6 +77,7 @@ def check(profile, service):
         "screenshot target/reader-light.png", "key ctrl-,", "find id:general-settings",
         "click id:translation-settings", *fill("model", "unsaved-model"),
         "click id:general-settings", "click id:theme-dark", "find id:theme-dark",
+        "find id:check-updates", "find id:update-status",
         WAIT, "screenshot target/settings-dark.png", "click id:translation-settings",
         "find id:model", "screenshot target/settings-translation-dark.png",
         "click id:cancel-settings", WAIT, "screenshot target/reader-dark.png",
@@ -84,15 +85,22 @@ def check(profile, service):
     assert found[0][0]["label"] == found[1][0]["label"] == "软件设置"
     assert found[2][0]["selected"] and found[3][0]["checked"] and not found[4]
     assert found[5][0]["checked"] and found[6][0]["selected"] and found[7][0]["checked"]
-    assert found[8][0]["value"] == "unsaved-model"
+    assert found[8][0]["disabled"] and "保存或取消" in found[9][0]["label"]
+    assert found[10][0]["value"] == "unsaved-model"
     assert theme() == "dark" and not stored() and not directory.exists()
     assert not service.calls and not service.update_calls
 
     version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))["workspace"]["package"]["version"]
     release = {"tag_name": "v" + version, "draft": False, "prerelease": False}
+    service.package = b"bad download"
+    service.package_delay = 1.2
+    asset = {
+        "id": 42, "name": "LexoraPDF_99.10.0_x64.zip", "size": len(service.package),
+        "digest": "sha256:" + "0" * 64,
+    }
     service.releases = [
         (200, release), (429, {"message": "private-diagnostic"}),
-        (200, {**release, "tag_name": "v99.10.0"}),
+        (200, {**release, "tag_name": "v99.10.0", "assets": [asset]}),
     ]
     update, status = "click id:check-updates", "find id:update-status"
     _, found = scenario("settings-updates", [
@@ -100,20 +108,24 @@ def check(profile, service):
         "click id:settings", "find id:theme-dark", "resize 650 430", WAIT,
         update, "find id:check-updates", status, "wait 950", status, "find id:open-release",
         update, "wait 950", status, update, "click id:translation-settings",
-        "wait 950", "click id:general-settings", status, "find id:open-release",
+        "wait 900", "click id:general-settings", status, "find id:check-updates",
         "screenshot target/settings-update-narrow.png",
+        "wait 1200", status, "find id:open-release", "find id:check-updates",
+        "screenshot target/settings-update-error.png",
         "click id:theme-light", "click id:theme-dark", "click id:theme-system",
         "find id:theme-system", "key escape", "find id:settings-panel",
     ], doc=None)
     assert found[0][0]["checked"] and found[1][0]["disabled"]
     assert "正在检查" in found[2][0]["label"] and "已是最新" in found[3][0]["label"]
     assert not found[4] and "限制" in found[5][0]["label"]
-    assert "99.10.0" in found[6][0]["label"] and found[7][0]["visible"]
-    assert found[8][0]["checked"] and not found[9]
+    assert "99.10.0" in found[6][0]["label"] and "50%" in found[6][0]["label"]
+    assert found[7][0]["disabled"] and "校验失败" in found[8][0]["label"]
+    assert found[9][0]["visible"] and not found[10][0]["disabled"]
+    assert found[11][0]["checked"] and not found[12]
     assert theme() == "system" and not stored() and not service.calls
     assert service.update_calls == [
         ("/releases/latest", False, f"LexoraPDF/{version}", "application/vnd.github+json")
-    ] * 3
+    ] * 3 + [("/releases/assets/42", False, f"LexoraPDF/{version}", "application/octet-stream")]
     print("PASS: general settings, theme persistence, draft navigation, update states and retry")
 
     trace, found = scenario("settings-offline", [
